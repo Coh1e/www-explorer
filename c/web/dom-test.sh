@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 out=target/dom-smoke
-python3 c/web/page.py "$out"
+mkdir -p "$out"
+(cd "$out"; ../cmake-smoke/sitegen)
 emcc -std=c17 -Wall -Wextra -Werror -O1 -sDYNAMIC_EXECUTION=0 -sENVIRONMENT=web \
     -sEXPORTED_RUNTIME_METHODS=HEAPU8 -sALLOW_MEMORY_GROWTH -lembind \
     c/web/dom.c c/web/dom_test.c -o "$out/app.js"

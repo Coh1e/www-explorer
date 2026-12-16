@@ -2,6 +2,7 @@
 #include "store.h"
 #include "worker.h"
 #include <emscripten.h>
+#include <emscripten/html5.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -564,19 +565,19 @@ static void home(Js event, int id)
     element(main_area, "p", "文件只在本机处理。只读模式下，阅读进度仅在本次打开期间保留。");
 }
 
-static void keydown(Js event, int id)
+static bool key_action(const char *key)
 {
-    (void)id;
     static bool g;
-    const char *key = string(get(event, "key"));
-    if (truth(get(event, "ctrlKey")) || truth(get(event, "metaKey")) || truth(get(event, "altKey"))) return;
-    if (!strcmp(string(get(get(event,"target"), "tagName")), "INPUT")) {
+    Js active = get(global("document"), "activeElement");
+    const char *tag = string(get(active, "tagName"));
+    if (!strcmp(tag, "INPUT") || !strcmp(tag, "TEXTAREA")) {
         if (!strcmp(key, "Escape")) { if (mode == LIST) up(0,0); else reader_key(key); }
-        else if (!strcmp(key, "Enter")) call(get(event,"target"), "blur");
-        return;
+        else if (!strcmp(key, "Enter") && !strcmp(tag, "INPUT")) call(active, "blur");
+        else return false;
+        return true;
     }
-    if (mode == READING) { reader_key(key); return; }
-    if (mode != LIST) return;
+    if (mode == READING) { reader_key(key); return !strcmp(key, "/"); }
+    if (mode != LIST) return false;
     bool gg = g && !strcmp(key, "g");
     g = !gg && !strcmp(key, "g");
     if (!strcmp(key, "j") || !strcmp(key, "ArrowDown")) { if (selected+1 < total) ++selected; }
@@ -587,9 +588,19 @@ static void keydown(Js event, int id)
     else if (!strcmp(key,"/")) search(0,0);
     else if (!strcmp(key,"l") || !strcmp(key,"Enter") || !strcmp(key," ")) {
         if (total) open_item(visible[selected]);
-    } else return;
-    call(event, "preventDefault");
+    } else return false;
     if (mode == LIST) reveal();
+    return true;
+}
+
+static bool keydown(int type, const EmscriptenKeyboardEvent *event, void *context)
+{
+    (void)type; (void)context;
+    if (event->ctrlKey || event->metaKey || event->altKey) return false;
+    size_t mark = scope();
+    bool consumed = key_action(event->key);
+    unwind(mark);
+    return consumed;
 }
 
 int main(void)
@@ -619,7 +630,7 @@ int main(void)
         listen(input, "change", select_files, 0);
         *(i ? &folder_input : &file_input) = keep(input);
     }
-    listen(global("window"), "keydown", keydown, 0);
+    emscripten_set_keydown_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, NULL, false, keydown);
     home(0,0);
 #ifdef SMOKE
     smoke_start();

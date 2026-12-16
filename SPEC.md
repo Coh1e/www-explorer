@@ -323,6 +323,29 @@ Notes       Personal account
 | 更新失败 | 旧版本仍可正常启动 |
 | 自托管 | 静态部署后核心功能可用 |
 
+### 10.1 浏览器绑定验证
+
+2026-12-16 在 Windows、Chrome for Testing 159.0.8154.107 和 Emscripten 4.0.8 上测试 [C2Wasm 0.13.0](https://github.com/OUIsolutions/C2Wasm/releases/tag/0.13.0)。[独立测试程序](c/probes/c2wasm.c) 使用全新浏览器配置和站点私有文件系统（OPFS）。[目录选择测试](c/probes/picker.c) 不读取用户目录。
+
+| 场景 | 实测结果 | 尚未覆盖 |
+| --- | --- | --- |
+| DOM 和键盘 | C2Wasm 创建列表项并设置颜色。Chrome 发送 j 键，Emscripten 官方回调把列表项更新为 DOM KEY PASS，页面中颜色为 rgb(24, 60, 119) | 移动设备外接键盘 |
+| 选择目录 | C2Wasm 调用 showDirectoryPicker。无用户操作时收到 SecurityError，键盘激活后无头浏览器取消并返回 AbortError | 人工选择成功、已授权目录中途撤权 |
+| 十万文件 | 通过 values 和异步 next 连续遍历 100000 个实际 OPFS 文件两轮，耗时 2920 和 3065 毫秒。每万条采样，WASM 线性内存保持 16908288 字节，C2Wasm 栈长度保持 22 | 本地磁盘目录、完整应用保留文件句柄和索引后的内存、长期运行 |
+| 文件读写 | 写入并读回中文“测试”，UTF-8 长度为 6 字节。关闭写入流后再写入得到 TypeError，原内容未变 | 磁盘写满、真实权限撤销 |
+| Worker | [原版初始化](c/probes/worker-c2.c) 在专用 Worker 抛出 window is not defined。[Emscripten 官方 Worker](c/probes/echo.c) 正确往返 5 字节。应用另行验证了向 Worker 发送 OPFS 目录句柄并收到列表 | 移动端 Worker、切到后台后的恢复 |
+
+两轮遍历的 JS 堆采样起止值分别为 1603486 → 6181276 和 6187754 → 12649512 字节。最大采样值为 25619861 字节。未强制垃圾回收，不能据此认定存在或排除泄漏。遍历只读取文件名并及时释放句柄，不包括 SQLite 或 MuPDF。
+
+当前不把 C2Wasm 作为主线程和 Worker 的统一依赖。它依赖窗口对象，且上游已归档。键盘等已有官方接口的功能使用 Emscripten C API。缺失的 DOM 和 File System Access 调用暂用 [Emval 适配层](c/web/dom.c)，由 Emscripten 提供胶水。该层依赖非公开 ABI，升级工具链前需重跑验证。保留探针用于比较，正式站点不打包探针。
+
+复现时先按 CMake 测试配置生成 sitegen，然后在已激活 Emscripten 的 Linux 环境运行 [构建脚本](c/probes/build.sh)，回到 Windows 仓库根目录执行以下命令。
+
+```powershell
+./c/web/smoke.ps1 -Site target/c2-probe -Expected 'PROBE PASS' -Probe
+./c/web/smoke.ps1 -Site target/c2-picker -Expected 'PICKER rejected AbortError' -Probe
+```
+
 ## 尚待技术验证
 
 | 问题 | 验证重点 |

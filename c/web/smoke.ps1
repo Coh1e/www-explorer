@@ -1,4 +1,4 @@
-param([string]$Site = 'target/dom-smoke', [string]$Expected = 'PASS')
+param([string]$Site = 'target/dom-smoke', [string]$Expected = 'PASS', [switch]$Probe)
 $ErrorActionPreference = 'Stop'
 $out = "target/smoke-$([guid]::NewGuid())"
 & ./c/launcher/build.ps1 -Site $Site -Output $out
@@ -17,15 +17,17 @@ try {
     $argsList = @('--headless','--disable-background-networking','--disable-sync','--no-first-run',
         '--disable-extensions','--no-default-browser-check','--disable-gpu','--enable-logging=stderr',
         '"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"',
-        '--disable-component-update','--disable-default-apps','--disable-background-mode',
+        '--disable-component-update','--disable-default-apps','--disable-background-mode','--enable-precise-memory-info',
         "--user-data-dir=`"$dir/profile`"", '--remote-debugging-port=0','about:blank')
     $proc = Start-Process -FilePath $chrome -ArgumentList $argsList -PassThru -WindowStyle Hidden -RedirectStandardOutput "$out/dom.txt" -RedirectStandardError "$out/log.txt"
-    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    $deadline = [DateTime]::UtcNow.AddSeconds($(if ($Probe -and $Site -eq 'target/c2-probe') { 900 } else { 30 }))
+    $started = $false
+    Write-Output "Browser evidence: $out"
     $active = "$dir/profile/DevToolsActivePort"
     $html = ''
     try {
         while (!$proc.HasExited -and [DateTime]::UtcNow -lt $deadline) {
-            Start-Sleep -Milliseconds 150
+            Start-Sleep -Milliseconds $(if ($Probe -and $started) { 1000 } else { 150 })
             if (!(Test-Path -LiteralPath $active)) { continue }
             $port = Get-Content -LiteralPath $active -TotalCount 1
             if (!$port) { continue }
@@ -55,11 +57,16 @@ try {
                 if ($tab.url -eq 'about:blank' -and !$started) {
                     $started = $true
                     $nav = Invoke-ExplorerDOM 3 'Page.navigate' @{url=$url}
+                    if ($nav.errorText -eq 'net::ERR_ABORTED') { $started = $false; continue }
                     if ($nav.errorText) { throw $nav.errorText }
                     continue
                 }
                 $doc = Invoke-ExplorerDOM 1 'DOM.getDocument' @{depth=0}
                 $html = (Invoke-ExplorerDOM 2 'DOM.getOuterHTML' @{nodeId=$doc.root.nodeId}).outerHTML
+                if ($Probe -and $html -and $html.Contains('showDirectoryPicker') -and !$html.Contains('DOM KEY PASS')) {
+                    Invoke-ExplorerDOM 4 'Input.dispatchKeyEvent' @{type='keyDown';key='j';code='KeyJ'} | Out-Null
+                    Invoke-ExplorerDOM 5 'Input.dispatchKeyEvent' @{type='keyUp';key='j';code='KeyJ'} | Out-Null
+                }
                 if ($html -and $html.Contains($Expected)) { break }
             } finally { $socket.Dispose(); $cancel.Dispose() }
         }
@@ -70,6 +77,15 @@ try {
     if (!$html -or !$html.Contains($Expected)) {
         Get-Content "$out/log.txt" | Select-String 'CONSOLE|Uncaught|wasm' | Select-Object -Last 10
         throw "Browser check failed in $out"
+    }
+    if ($Probe -and $Site -eq 'target/c2-probe') {
+        foreach ($needle in 'DOM KEY PASS','color: rgb(24, 60, 119)','showDirectoryPicker without activation: SecurityError',
+            'READ PASS','write after close: TypeError','OFFICIAL WORKER PASS','pass=1 n=100000','pass=2 n=100000') {
+            if (!$html.Contains($needle)) { throw "Missing observation $needle" }
+        }
+        if (!(Select-String -LiteralPath "$out/log.txt" -SimpleMatch 'window is not defined' -Quiet)) {
+            throw 'C2Wasm worker behavior changed. Re-evaluate the binding choice.'
+        }
     }
     Write-Output "Browser passed $Site ($out)"
 } finally {
