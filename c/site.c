@@ -118,8 +118,34 @@ static void icon(unsigned size)
     end();
 }
 
-int main(void)
+static int pack_font(const char *file, const char *header)
 {
+    FILE *in = fopen(file, "rb");
+    if (!in || fseek(in, 0, SEEK_END)) return 1;
+    long size = ftell(in);
+    if (size <= 0 || size > 16*1024*1024 || fseek(in, 0, SEEK_SET)) return 1;
+    unsigned char *data = malloc(size);
+    if (!data || fread(data, 1, size, in) != (size_t)size || fclose(in)) return 1;
+    uLongf n = compressBound(size);
+    unsigned char *compressed = malloc(n);
+    if (!compressed || compress2(compressed, &n, data, size, 9) != Z_OK) return 1;
+    begin(header);
+    fprintf(out, "const unsigned int _binary_DroidSansFallback_ttf_size = %ld;\n", size);
+    fputs("const unsigned char _binary_DroidSansFallback_ttf[] = {\n", out);
+    for (uLongf i = 0; i < n; ++i) {
+        fprintf(out, "%u,", (unsigned)compressed[i]);
+        if (i%32 == 31) fputc('\n', out);
+    }
+    fputs("};\n", out);
+    end();
+    free(data); free(compressed);
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 3) return pack_font(argv[1], argv[2]);
+    if (argc != 1) return 1;
     page();
     icon(192); icon(512);
     begin("manifest.webmanifest");

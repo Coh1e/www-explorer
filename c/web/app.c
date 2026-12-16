@@ -748,6 +748,7 @@ int main(void)
     attr(element(footer, "a", "Blog"), "href", "https://blog.coh1e.com");
     attr(element(footer, "a", "Source"), "href", "./source.zip");
     attr(element(footer, "a", "AGPL-3.0"), "href", "./LICENSE");
+    attr(element(footer,"a","第三方许可"),"href","./THIRD-PARTY.txt");
     element(footer, "span", "Local files only");
     Js sw=get(global("navigator"),"serviceWorker");
     if (truth(sw)) {

@@ -1,6 +1,6 @@
 {
   "globDirectory": ".",
-  "globPatterns": ["index.html", "app.js", "app.wasm", "manifest.webmanifest", "icon-*.png", "LICENSE", "source.zip"],
+  "globPatterns": ["index.html", "app.js", "app.wasm", "manifest.webmanifest", "icon-*.png", "LICENSE", "THIRD-PARTY.txt", "source.zip"],
   "swDest": "sw.js",
   "inlineWorkboxRuntime": true,
   "sourcemap": false,

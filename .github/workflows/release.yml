@@ -10,77 +10,69 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    runs-on: windows-2025
-    env:
-      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+  web:
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - name: Install the pinned SDK and synthetic test dependencies
+        run: |
+          git init -q "$RUNNER_TEMP/emsdk"
+          git -C "$RUNNER_TEMP/emsdk" fetch --depth 1 https://github.com/emscripten-core/emsdk.git 99c1928d46a29232be300eb18ebe8b3a8069b414
+          git -C "$RUNNER_TEMP/emsdk" checkout -q FETCH_HEAD
+          "$RUNNER_TEMP/emsdk/emsdk" install 4.0.8
+          "$RUNNER_TEMP/emsdk/emsdk" activate 4.0.8
+          python3 -m venv "$RUNNER_TEMP/tests"
+          "$RUNNER_TEMP/tests/bin/pip" install Pillow==13.0.0 pykeepass==4.2.0
+      - name: Compile the selected MuPDF modules and test the C reader
+        run: |
+          source "$RUNNER_TEMP/tests/bin/activate"
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          npm ci --ignore-scripts --no-audit
+          JOBS=3 bash c/mupdf.sh "$RUNNER_TEMP/mupdf"
+          bash c/test-reader.sh "$RUNNER_TEMP/mupdf"
+      - name: Build isolated browser fixtures and the production site
+        run: |
+          source "$RUNNER_TEMP/tests/bin/activate"
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          bash c/web/build.sh "$RUNNER_TEMP/mupdf" smoke
+          bash c/web/build.sh "$RUNNER_TEMP/mupdf"
+          cmake -S . -B target/native -DMUPDF_SOURCE="$RUNNER_TEMP/mupdf" -DCMAKE_BUILD_TYPE=Release
+          cmake --build target/native --parallel 4
+          ctest --test-dir target/native --output-on-failure
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          node-version: '24'
-          package-manager-cache: false
+          name: sites
+          if-no-files-found: error
+          path: |
+            target/c-site/
+            target/c-smoke/
 
-      - name: Prepare Rust and LLVM
+  build:
+    needs: web
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: sites
+          path: target
+      - name: Test browser, loopback server, portable profiles and packaged resources
         shell: pwsh
         run: |
-          $toolchain = 'stable-x86_64-pc-windows-msvc'
-          rustup toolchain install $toolchain --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          rustup default $toolchain
-          $llvm = Join-Path $env:ProgramFiles 'LLVM\bin'
-          foreach ($tool in 'clang', 'llvm-ar') {
-            $exe = Join-Path $llvm "$tool.exe"
-            if (!(Test-Path -LiteralPath $exe)) { throw "Missing $exe" }
+          $env:EXPLORER_BROWSER = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          if (!(Test-Path $env:EXPLORER_BROWSER)) {
+            $env:EXPLORER_BROWSER = Join-Path ${env:ProgramFiles(x86)} 'Microsoft/Edge/Application/msedge.exe'
           }
-          $llvm >> $env:GITHUB_PATH
-
-      - name: Verify and install wasm-bindgen
-        shell: pwsh
-        run: |
-          $name = 'wasm-bindgen-0.2.130-x86_64-pc-windows-msvc'
-          $archive = Join-Path $env:RUNNER_TEMP "$name.tar.gz"
-          Invoke-WebRequest "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/$name.tar.gz" -OutFile $archive
-          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash
-          if ($hash -ne '844D23F1B56097549B936DD2E0D561FADEBC1E8C9E985D5068B6B919654104AD') {
-            throw 'Unexpected wasm-bindgen archive checksum'
-          }
-          tar -xzf $archive -C $env:RUNNER_TEMP
-          (Join-Path $env:RUNNER_TEMP $name) >> $env:GITHUB_PATH
-
-      - run: npm ci --ignore-scripts
-      - run: cargo fmt --all --check
-      - run: cargo clippy --locked --workspace --all-targets
-      - run: cargo test --locked --workspace
-      - name: Exercise WASM, documents, indexing and synthetic vaults
-        shell: pwsh
-        env:
-          CC_wasm32_unknown_unknown: clang
-          AR_wasm32_unknown_unknown: llvm-ar
-        run: |
-          cargo clippy --locked -p explorer-app --target wasm32-unknown-unknown --features browser-smoke
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo run --locked -p xtask -- reader-smoke
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo run --locked -p xtask -- browser-smoke
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $env:EXPLORER_BROWSER = Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
-          if (!(Test-Path -LiteralPath $env:EXPLORER_BROWSER)) {
-            $env:EXPLORER_BROWSER = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
-          }
-          cargo test --locked -p www-explorer --test ui -- --ignored --nocapture
-      - name: Build the site, portable EXE and self-hosted ZIP together
-        env:
-          CC_wasm32_unknown_unknown: clang
-          AR_wasm32_unknown_unknown: llvm-ar
-        run: cargo run --locked -p xtask -- release
-      - name: Check embedded assets and run the standalone EXE with an isolated browser fixture
-        run: cargo test --locked --release -p www-explorer --features embed
-      - name: Verify the tested files still match the release checksums
+          ./c/web/smoke.ps1 -Site target/c-smoke -Expected 'VAULT PASS'
+          ./c/web/smoke.ps1 -Site target/c-site -Offline
+          ./c/launcher/release.ps1
+      - name: Verify packages
         shell: bash
-        working-directory: target/release
+        working-directory: target/c-release
         run: sha256sum --check --strict SHA256SUMS
 
       - name: Stage release artifacts
@@ -90,9 +82,9 @@ jobs:
           name: release
           if-no-files-found: error
           path: |
-            target/release/www-explorer.exe
-            target/release/www-explorer-web.zip
-            target/release/SHA256SUMS
+            target/c-release/www-explorer.exe
+            target/c-release/www-explorer-web.zip
+            target/c-release/SHA256SUMS
 
   publish:
     needs: build

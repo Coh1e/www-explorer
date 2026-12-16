@@ -61,6 +61,7 @@ if(EMSCRIPTEN)
         DEPENDS "${sitegen}" WORKING_DIRECTORY "${SITE_DIR}" VERBATIM)
     add_executable(app c/web/vault_ui.c c/web/vault_io.c c/web/dom.c c/web/app.c c/web/book.c c/web/store.c c/web/state.c
         c/web/worker.c c/reader.c)
+    include(c/font.cmake)
     set_target_properties(app PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${SITE_DIR}" SUFFIX ".js")
     target_compile_definitions(app PRIVATE _POSIX_C_SOURCE=200809L EXPLORER_VERSION="${PROJECT_VERSION}")
     target_include_directories(app PRIVATE "${MUPDF_SOURCE}/include")
@@ -74,6 +75,7 @@ if(EMSCRIPTEN)
     add_dependencies(app web_assets)
     find_program(NODE node NO_CMAKE_FIND_ROOT_PATH REQUIRED)
     set(WORKBOX_CLI "${CMAKE_SOURCE_DIR}/node_modules/workbox-cli/build/bin.js" CACHE FILEPATH "Workbox CLI entry")
+    include(c/notices.cmake)
     add_custom_target(source_archive
         COMMAND "${CMAKE_COMMAND}" "-DOUT=${SITE_DIR}/source.zip" -P c/source.cmake
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" VERBATIM)

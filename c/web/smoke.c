@@ -1,5 +1,6 @@
 #include "app.h"
 #include "vault_ui.h"
+#include <bearssl.h>
 #include "store.h"
 #include <emscripten.h>
 #include <stdio.h>
@@ -47,6 +48,18 @@ static void load(void)
 }
 void smoke_start(void)
 {
+    static const unsigned char expected[] = {
+        0xee,0x38,0x81,0x3e,0xa0,0x0c,0x3e,0x32,0xad,0xd4,0x26,0x8f,0xff,0x7f,0xff,0x9e,
+        0x39,0x41,0x7b,0x49,0x13,0xcb,0x13,0xbe,0x24,0x15,0x16,0x4a,0x47,0x80,0x7c,0xc2
+    };
+    int n=0,index=0;
+    const unsigned char *font=fz_lookup_cjk_font(NULL,FZ_ADOBE_GB,&n,&index);
+    unsigned char hash[32];
+    br_sha256_context sha;
+    br_sha256_init(&sha);
+    if (font && n>0) br_sha256_update(&sha,font,n);
+    br_sha256_out(&sha,hash);
+    if (memcmp(hash,expected,32)) { element(body(),"output","FONT FAILED"); return; }
     transfer = keep(create("DataTransfer"));
     load();
 }
