@@ -3,6 +3,7 @@
 #include "app.h"
 typedef struct Store Store;
 typedef void (*Ready)(Store *, int session_id);
+void resolve_path(Js root, const char *path, bool folder, Callback done, void *context);
 void store_open(Js root, int kind, Ready ready);
 sqlite3 *store_db(Store *store);
 void store_commit(Store *store);

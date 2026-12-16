@@ -1,0 +1,12 @@
+{
+  "globDirectory": ".",
+  "globPatterns": ["index.html", "app.js", "app.wasm", "manifest.webmanifest", "icon-*.png", "LICENSE", "source.zip"],
+  "swDest": "sw.js",
+  "inlineWorkboxRuntime": true,
+  "sourcemap": false,
+  "maximumFileSizeToCacheInBytes": 26214400,
+  "skipWaiting": false,
+  "clientsClaim": false,
+  "cleanupOutdatedCaches": true,
+  "navigateFallback": "index.html"
+}

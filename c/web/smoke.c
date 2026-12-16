@@ -11,6 +11,8 @@ static const char *files[] = {"comic.cbz","page.jbig2","picture.j2k","picture.jp
 static unsigned next, opened;
 static Js transfer, test_root, stream, comic;
 static int phase;
+static bool resumed;
+void smoke_checkpoint(void) { resumed=true; }
 
 static void load(void);
 static void bytes(Js result, bool failed, void *arg)
@@ -56,7 +58,7 @@ void smoke_list(size_t count)
     }
     if (phase) {
         if (count != 1) { message("Private directory visible"); return; }
-        if (phase == 2 && (item_at(0)->page != 1 || item_at(0)->mark_count != 1 ||
+        if (phase == 2 && (!resumed || item_at(0)->page != 1 || item_at(0)->mark_count != 1 ||
                            item_at(0)->marks[0] != 1)) {
             message("Wrong restored state"); return;
         }

@@ -2,6 +2,45 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef struct {
+    char *path, *rest;
+    bool folder;
+    Callback done;
+    void *context;
+} Lookup;
+
+static void descend(Js handle, bool failed, void *arg)
+{
+    Lookup *l = arg;
+    if (failed || !l->rest) {
+        l->done(handle, failed, l->context);
+        free(l->path);
+        free(l);
+        return;
+    }
+    char *part = l->rest;
+    char *slash = strchr(part, '/');
+    if (slash) *slash++ = 0;
+    l->rest = slash;
+    then(call(handle, slash || l->folder ? "getDirectoryHandle" : "getFileHandle", str(part)), descend, l);
+}
+
+// A resumed index stores paths, never persistent browser capabilities.
+void resolve_path(Js root, const char *path, bool folder, Callback done, void *context)
+{
+    Lookup *l = valid_path(path) ? calloc(1, sizeof *l) : NULL;
+    if (!l || !(l->path = strdup(path))) {
+        free(l);
+        done(UNDEFINED, true, context);
+        return;
+    }
+    l->rest = l->path;
+    l->folder = folder;
+    l->done = done;
+    l->context = context;
+    descend(root, false, l);
+}
+
 struct Store {
     int ticket, kind, refs;
     Js dir, handle, stream;

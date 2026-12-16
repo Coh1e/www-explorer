@@ -119,7 +119,7 @@ static bool append(const char *path, Js handle, bool folder)
     char *copy = strdup(path);
     if (!copy) return false;
     FileRow row = {copy, folder, -1, 0};
-    if (!folder && !truth(get(handle, "kind"))) {
+    if (!folder && truth(handle) && !truth(get(handle, "kind"))) {
         row.size = number(get(handle, "size"));
         row.modified = number(get(handle, "lastModified"));
     }
@@ -328,6 +328,15 @@ static void got_file(Js result, bool failed, void *context)
     then(call(result, "arrayBuffer"), loaded, context);
 }
 
+static void resolved(Js handle, bool failed, void *ticket)
+{
+    if ((int)(intptr_t)ticket != session) return;
+    if (failed) { loaded(handle, true, ticket); return; }
+    size_t index = (size_t)number(get(handles, "opening"));
+    items[index].handle = keep(handle);
+    then(call(handle,"getFile"), got_file, ticket);
+}
+
 void open_item(size_t index)
 {
     if (index >= count || busy) return;
@@ -353,6 +362,7 @@ void open_item(size_t index)
         void *ticket = (void *)(intptr_t)session;
         if (loading && cached && cached_index == index && emscripten_get_now() < cached_until)
             loaded(cached, false, ticket);
+        else if (!truth(it->handle)) resolve_path(root,it->row.path,false,resolved,ticket);
         else if (truth(get(it->handle, "getFile"))) then(call(it->handle, "getFile"), got_file, ticket);
         else got_file(it->handle, false, ticket);
     } else message("暂不支持此文件格式。");
@@ -426,7 +436,14 @@ static void request(int kind)
     if (!worker) return;
     Js packet = object();
     set(packet, "kind", num(kind));
-    if (kind == OPEN) set(packet, "root", root);
+    if (kind == OPEN) {
+        set(packet, "root", root);
+#ifdef SMOKE
+        static bool first=true;
+        set(packet,"interrupt",first ? YES:NO);
+        first=false;
+#endif
+    }
     if (kind == PRIORITY) set(packet, "path", str(dir_path()));
     call(worker, "postMessage", packet);
 }
@@ -473,23 +490,31 @@ static void worker_reply(Js event, int ticket)
     } else if (kind == PAUSED) {
         paused = true;
         if (mode == LIST) show_list();
-    } else if (kind == LIST_NAMES || kind == ATTRS) {
+    } else if (kind == LIST_NAMES || kind == ATTRS || kind == CHECKPOINT) {
         Js rows = get(reply, "items");
+#ifdef SMOKE
+        if (kind==CHECKPOINT && number(get(rows,"length"))) smoke_checkpoint();
+#endif
         int n = number(get(rows, "length"));
         for (int i = 0; i < n; ++i) {
             size_t mark = scope();
             Js row = call(rows, "at", num(i));
             const char *path = string(get(row, "path"));
-            if (kind == LIST_NAMES) {
+            if (kind != ATTRS && lookup(path)==ROOT) {
                 if (!append(path, get(row, "handle"), truth(get(row,"folder")))) {
                     message("目录过大，内存不足。");
                     request(CANCEL);
                 }
-            } else {
+            }
+            if (kind != LIST_NAMES) {
                 size_t index = lookup(path);
                 if (index != ROOT) {
                     items[index].row.size = number(get(row,"size"));
                     items[index].row.modified = number(get(row,"modified"));
+                    if (kind==CHECKPOINT && book_path(path)) {
+                        items[index].title=strdup(string(get(row,"title")));
+                        items[index].author=strdup(string(get(row,"author")));
+                    }
                 }
             }
             unwind(mark);
@@ -555,6 +580,18 @@ static void pick(Js event, int id)
         set(options, "mode", str("readwrite"));
         then(call(global("window"), "showDirectoryPicker", options), picked, NULL);
     }
+}
+
+static Js offline;
+static void cache_ready(Js result, bool failed, void *context)
+{
+    (void)result; (void)context;
+    set(offline,"textContent",str(failed ? "离线缓存不可用" : "离线缓存就绪"));
+}
+static void registered(Js result, bool failed, void *context)
+{
+    if (failed) cache_ready(result,true,context);
+    else then(get(get(global("navigator"),"serviceWorker"),"ready"),cache_ready,NULL);
 }
 
 static void home(Js event, int id)
@@ -628,6 +665,11 @@ int main(void)
     attr(element(footer, "a", "Source"), "href", "./source.zip");
     attr(element(footer, "a", "AGPL-3.0"), "href", "./LICENSE");
     element(footer, "span", "Local files only");
+    Js sw=get(global("navigator"),"serviceWorker");
+    if (truth(sw)) {
+        offline=keep(element(footer,"span","正在准备离线缓存…"));
+        then(call(sw,"register",str("./sw.js")),registered,NULL);
+    }
     for (int i = 0; i < 2; ++i) {
         Js input = element(page, "input", NULL);
         attr(input, "type", "file"); attr(input, "multiple", ""); attr(input, "hidden", "");

@@ -1,4 +1,4 @@
-param([string]$Site = 'target/dom-smoke', [string]$Expected = 'PASS', [switch]$Probe)
+param([string]$Site = 'target/dom-smoke', [string]$Expected = 'PASS', [switch]$Probe, [switch]$Offline)
 $ErrorActionPreference = 'Stop'
 $out = "target/smoke-$([guid]::NewGuid())"
 & ./c/launcher/build.ps1 -Site $Site -Output $out
@@ -22,6 +22,8 @@ try {
     $proc = Start-Process -FilePath $chrome -ArgumentList $argsList -PassThru -WindowStyle Hidden -RedirectStandardOutput "$out/dom.txt" -RedirectStandardError "$out/log.txt"
     $deadline = [DateTime]::UtcNow.AddSeconds($(if ($Probe -and $Site -eq 'target/c2-probe') { 900 } else { 30 }))
     $started = $false
+    $disconnected = $false
+    if ($Offline) { $Expected = 'OFFLINE PASS' }
     Write-Output "Browser evidence: $out"
     $active = "$dir/profile/DevToolsActivePort"
     $html = ''
@@ -62,7 +64,17 @@ try {
                     continue
                 }
                 $doc = Invoke-ExplorerDOM 1 'DOM.getDocument' @{depth=0}
-                if ($Probe) {
+                if ($Offline) {
+                    $result = Invoke-ExplorerDOM 2 'Runtime.evaluate' @{expression='document.querySelector("main h1") && document.body.innerText.includes("离线缓存就绪") && (navigator.serviceWorker.controller ? "controlled" : "ready")';returnByValue=$true}
+                    if (!$disconnected -and $result.result.value) {
+                        $server.Kill()
+                        $server.WaitForExit()
+                        $disconnected = $true
+                        Invoke-ExplorerDOM 4 'Page.reload' @{} | Out-Null
+                    } elseif ($disconnected -and $result.result.value -eq 'controlled') {
+                        $html = 'OFFLINE PASS'
+                    }
+                } elseif ($Probe) {
                     $html = (Invoke-ExplorerDOM 2 'DOM.getOuterHTML' @{nodeId=$doc.root.nodeId}).outerHTML
                 } else {
                     $html = (Invoke-ExplorerDOM 2 'Runtime.evaluate' @{expression='document.querySelector("output")?.textContent || ""';returnByValue=$true}).result.value

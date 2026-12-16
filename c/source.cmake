@@ -1,0 +1,7 @@
+file(STRINGS "c/source.txt" sources)
+foreach(path IN LISTS sources)
+    if(NOT EXISTS "${path}" OR IS_SYMLINK "${path}" OR IS_DIRECTORY "${path}")
+        message(FATAL_ERROR "Invalid source file: ${path}")
+    endif()
+endforeach()
+file(ARCHIVE_CREATE OUTPUT "${OUT}" PATHS ${sources} FORMAT zip)

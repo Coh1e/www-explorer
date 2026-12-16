@@ -72,6 +72,17 @@ if(EMSCRIPTEN)
         -sEXPORTED_RUNTIME_METHODS=HEAPU8 -lembind)
     target_link_libraries(app PRIVATE vault catalog "${lib}/libmupdf.a" "${lib}/libmupdf-third.a")
     add_dependencies(app web_assets)
+    find_program(NODE node NO_CMAKE_FIND_ROOT_PATH REQUIRED)
+    set(WORKBOX_CLI "${CMAKE_SOURCE_DIR}/node_modules/workbox-cli/build/bin.js" CACHE FILEPATH "Workbox CLI entry")
+    add_custom_target(source_archive
+        COMMAND "${CMAKE_COMMAND}" "-DOUT=${SITE_DIR}/source.zip" -P c/source.cmake
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" VERBATIM)
+    add_custom_target(offline ALL
+        COMMAND "${CMAKE_COMMAND}" -E env NO_UPDATE_NOTIFIER=1 "${NODE}"
+                "${WORKBOX_CLI}"
+                generateSW "${CMAKE_SOURCE_DIR}/c/web/workbox.json"
+        WORKING_DIRECTORY "${SITE_DIR}" VERBATIM)
+    add_dependencies(offline app source_archive)
     if(EXPLORER_SMOKE)
         target_sources(app PRIVATE c/web/smoke.c c/web/vault_smoke.c)
         target_compile_definitions(app PRIVATE SMOKE)

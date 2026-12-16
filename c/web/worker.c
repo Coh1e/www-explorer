@@ -12,6 +12,9 @@ static unsigned batch_size;
 static bool pause_scan, cancel_scan, waiting, ended, last_batch, skip_dir;
 static double last_save;
 static FileRow probe;
+#ifdef SMOKE
+static bool interrupt_scan;
+#endif
 
 static Js packet(int kind)
 {
@@ -113,6 +116,12 @@ static void probe_file(Js file, bool failed, void *arg)
     else then(call(file, "arrayBuffer"), metadata, arg);
 }
 
+static void resolved_book(Js handle, bool failed, void *arg)
+{
+    if (failed) metadata(UNDEFINED,true,arg);
+    else then(call(handle,"getFile"),probe_file,arg);
+}
+
 static void next_probe(void)
 {
     sqlite3_stmt *s = NULL;
@@ -135,7 +144,7 @@ static void next_probe(void)
     } else if (rc != SQLITE_ROW || !probe.path) fail("索引元数据队列无效");
     else {
         Js handle = call(entries, "get", str(probe.path));
-        if (!truth(handle)) metadata(UNDEFINED, true, NULL);
+        if (!truth(handle)) resolve_path(root,probe.path,false,resolved_book,NULL);
         else then(call(handle, "getFile"), probe_file, NULL);
     }
 }
@@ -183,6 +192,14 @@ static void sizes(Js results, bool failed, void *arg)
         if (db_finish(db, directory, skip_dir)) { fail("目录读取失败，已保留原索引"); return; }
         drop(iterator); iterator = 0;
         sqlite3_free(directory); directory = NULL;
+#ifdef SMOKE
+        if (interrupt_scan) {
+            ended=true;
+            flush();
+            wait_saved((void *)DONE);
+            return;
+        }
+#endif
     }
     schedule();
 }
@@ -227,11 +244,55 @@ static void collected(Js result, bool failed, void *arg)
     then(call(global("Promise"), "allSettled", files), sizes, NULL);
 }
 
+static void resolved_directory(Js handle,bool failed,void *arg)
+{
+    (void)arg;
+    if (failed) {
+        if (db_finish(db,directory,true)) { fail("无法继续读取目录"); return; }
+        sqlite3_free(directory); directory=NULL;
+        worker_error("部分目录无法访问，请重新扫描");
+    } else iterator=keep(call(handle,"values"));
+    schedule();
+}
+
+static sqlite3_stmt *checkpoint;
+static void replay(void)
+{
+    Js reply=packet(CHECKPOINT), list=create("Array");
+    for (int i=0;i<512;i++) {
+        int rc=sqlite3_step(checkpoint);
+        if (rc!=SQLITE_ROW) {
+            sqlite3_finalize(checkpoint); checkpoint=NULL;
+            if (rc!=SQLITE_DONE) { fail("无法恢复上次扫描"); return; }
+            break;
+        }
+        size_t mark=scope();
+        const char *path=(const char *)sqlite3_column_text(checkpoint,0);
+        if (valid_path(path) && strlen(path)==(size_t)sqlite3_column_bytes(checkpoint,0)) {
+            Js row=object();
+            set(row,"path",str(path));
+            set(row,"folder",sqlite3_column_int(checkpoint,1)?YES:NO);
+            set(row,"size",num(sqlite3_column_int64(checkpoint,2)));
+            set(row,"modified",num(sqlite3_column_int64(checkpoint,3)));
+            if (book_path(path)) {
+                set(row,"title",str((const char *)sqlite3_column_text(checkpoint,4)));
+                set(row,"author",str((const char *)sqlite3_column_text(checkpoint,5)));
+            }
+            call(list,"push",row);
+        }
+        unwind(mark);
+    }
+    set(reply,"items",list);
+    send_packet(reply);
+    schedule();
+}
+
 static void next_task(void)
 {
     if (ended) return;
     if (cancel_scan) {
         ended = true;
+        sqlite3_finalize(checkpoint); checkpoint=NULL;
         if (db_cancel(db)) { fail("取消索引失败"); return; }
         flush();
         wait_saved((void *)CANCELLED);
@@ -243,12 +304,13 @@ static void next_task(void)
         send_packet(packet(PAUSED));
         return;
     }
+    if (checkpoint) { replay(); return; }
     if (emscripten_get_now()-last_save > 5000 && !store_pending(store)) flush();
     if (!iterator) {
         if (db_next(db, priority, &directory)) { fail("索引目录队列无效"); return; }
         if (!directory) { next_probe(); return; }
         Js handle = *directory ? call(entries, "get", str(directory)) : root;
-        if (!truth(handle)) { fail("目录已失效，请重新扫描"); return; }
+        if (!truth(handle)) { resolve_path(root,directory,true,resolved_directory,NULL); return; }
         iterator = keep(call(handle, "values"));
     }
     batch = keep(create("Array"));
@@ -261,8 +323,10 @@ static void ready(Store *s, int ticket)
     store = s;
     db = store_db(s);
     if (!db && db_open(&db, INDEX_DB, NULL, 0)) { fail("无法创建临时索引"); return; }
-    // A restored browser session needs fresh file handles even for cached rows.
-    if (db_begin_scan(db, true)) { fail("无法开始索引"); return; }
+    if (db_begin_scan(db, false) || sqlite3_prepare_v2(db,
+        "SELECT path,folder,bytes,modified,title,author FROM files "
+        "WHERE seen=(SELECT seq FROM generation) AND parent IN (SELECT path FROM visited)",
+        -1,&checkpoint,NULL)) { fail("无法开始索引"); return; }
     last_save = emscripten_get_now();
     next_task();
 }
@@ -274,6 +338,9 @@ static void receive(Js event, int unused)
     int kind = number(get(request, "kind"));
     if (kind == OPEN && !root) {
         root = keep(get(request, "root"));
+#ifdef SMOKE
+        interrupt_scan=truth(get(request,"interrupt"));
+#endif
         entries = keep(create("Map"));
         priority = strdup("");
         if (!priority) { fail("内存不足"); return; }
