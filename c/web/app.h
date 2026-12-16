@@ -7,6 +7,7 @@
 typedef struct {
     FileRow row;
     Js handle;
+    char *title, *author;
     int page;
     float zoom;
     unsigned *marks;

@@ -14,9 +14,9 @@ www-explorer 是一个离线优先、可移植的本地文件浏览器，内置�
 
 ## 2. 技术约束
 
-- 自行维护的应用代码全部使用 C。
-- 不手写 HTML、CSS、JavaScript、TypeScript。
-- 允许构建工具自动生成浏览器入口及胶水代码。
+- 应用业务逻辑、浏览器原生 DOM 创建和样式管理、Windows 启动器均使用 C17。
+- 使用 CMake 和 C 构建工具生成浏览器入口，优先使用生成式 C/WASM 绑定和 C 浏览器 API 绑定。允许手写必要的浏览器桥接 JavaScript，不手写 HTML、CSS 或 TypeScript。
+- 从 C 直接调用 MuPDF 和 SQLite 的原生 API。
 - 第三方依赖不限实现语言。
 - 使用 File System Access API 访问用户授权的本地目录。
 - 使用 SQLite 保存索引和应用状态。
