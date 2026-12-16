@@ -1,0 +1,10 @@
+{
+  "name": "www-explorer-assets",
+  "private": true,
+  "dependencies": {
+    "mupdf": "1.28.6"
+  },
+  "devDependencies": {
+    "workbox-cli": "7.4.1"
+  }
+}

@@ -1,5 +1,6 @@
 /target/
 /dist/
+/node_modules/
 
 # 本地索引、阅读记录和密码库
 .www-explorer/

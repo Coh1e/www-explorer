@@ -1,0 +1,13 @@
+[package]
+name = "explorer-vault"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+openvireo-kdbx = "1.2.2"
+neotales-keepass = "0.1.0"
+getrandom = { version = "0.4", features = ["wasm_js"] }
+sha2 = "0.10"
+thiserror = "2"
+zeroize = { version = "1", features = ["derive"] }

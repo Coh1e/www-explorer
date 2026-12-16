@@ -1,0 +1,125 @@
+name: Build and release
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Prepare Rust and LLVM
+        shell: pwsh
+        run: |
+          $toolchain = 'stable-x86_64-pc-windows-msvc'
+          rustup toolchain install $toolchain --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustup default $toolchain
+          $llvm = Join-Path $env:ProgramFiles 'LLVM\bin'
+          foreach ($tool in 'clang', 'llvm-ar') {
+            $exe = Join-Path $llvm "$tool.exe"
+            if (!(Test-Path -LiteralPath $exe)) { throw "Missing $exe" }
+          }
+          $llvm >> $env:GITHUB_PATH
+
+      - name: Verify and install wasm-bindgen
+        shell: pwsh
+        run: |
+          $name = 'wasm-bindgen-0.2.130-x86_64-pc-windows-msvc'
+          $archive = Join-Path $env:RUNNER_TEMP "$name.tar.gz"
+          Invoke-WebRequest "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/$name.tar.gz" -OutFile $archive
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash
+          if ($hash -ne '844D23F1B56097549B936DD2E0D561FADEBC1E8C9E985D5068B6B919654104AD') {
+            throw 'Unexpected wasm-bindgen archive checksum'
+          }
+          tar -xzf $archive -C $env:RUNNER_TEMP
+          (Join-Path $env:RUNNER_TEMP $name) >> $env:GITHUB_PATH
+
+      - run: npm ci --ignore-scripts
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --all-targets
+      - run: cargo test --locked --workspace
+      - name: Exercise WASM, documents, indexing and synthetic vaults
+        shell: pwsh
+        env:
+          CC_wasm32_unknown_unknown: clang
+          AR_wasm32_unknown_unknown: llvm-ar
+        run: |
+          cargo clippy --locked -p explorer-app --target wasm32-unknown-unknown --features browser-smoke
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo run --locked -p xtask -- reader-smoke
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo run --locked -p xtask -- browser-smoke
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:EXPLORER_BROWSER = Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
+          if (!(Test-Path -LiteralPath $env:EXPLORER_BROWSER)) {
+            $env:EXPLORER_BROWSER = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
+          }
+          cargo test --locked -p www-explorer --test ui -- --ignored --nocapture
+      - name: Build the site, portable EXE and self-hosted ZIP together
+        env:
+          CC_wasm32_unknown_unknown: clang
+          AR_wasm32_unknown_unknown: llvm-ar
+        run: cargo run --locked -p xtask -- release
+      - name: Check embedded assets and run the standalone EXE with an isolated browser fixture
+        run: cargo test --locked --release -p www-explorer --features embed
+
+      - name: Stage release artifacts
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          if-no-files-found: error
+          path: |
+            target/release/www-explorer.exe
+            target/release/www-explorer-web.zip
+            target/release/SHA256SUMS
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    concurrency: production
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+      - name: Verify packages and extract the exact site shipped to users
+        run: |
+          sha256sum --check --strict SHA256SUMS
+          unzip -q www-explorer-web.zip -d dist
+          test -f dist/index.html
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm install --global wrangler@4.173.1
+      - name: Deploy the tagged site to Cloudflare Pages
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: wrangler pages deploy dist --project-name=www-explorer --branch=main --commit-hash="$GITHUB_SHA"
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes \
+            www-explorer.exe www-explorer-web.zip SHA256SUMS
