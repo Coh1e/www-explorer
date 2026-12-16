@@ -59,6 +59,12 @@ static int launch(const wchar_t *exe)
         L"--no-default-browser-check --disable-background-mode --disable-background-networking "
         L"--disable-sync --disable-extensions", exe, profile.path + 4, server.port)) &&
         CreateProcessW(exe, args, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process)) {
+        if (diagnostics) {
+            wchar_t path[2048];
+            DWORD count = ARRAYSIZE(path);
+            report("browser path matches", QueryFullProcessImageNameW(process.hProcess,0,path,&count) &&
+                !_wcsicmp(path,exe));
+        }
         report("browser started", process.dwProcessId);
         CloseHandle(process.hThread);
         result = watch(&process);
@@ -124,6 +130,7 @@ int wmain(int argc, wchar_t **argv)
     WSADATA data;
     if (WSAStartup(MAKEWORD(2,2), &data)) return 1;
     diagnostics = argc == 2 && !wcscmp(argv[1], L"--check-launch");
+    if (diagnostics) SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     int result = argc == 1 || diagnostics ? app() : serve(argc, argv);
     WSACleanup();
     if (result && argc == 1)

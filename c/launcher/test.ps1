@@ -5,7 +5,7 @@ $work = Join-Path (Resolve-Path $Output).Path ("fixture 空格 " + [guid]::NewGu
 $chrome = Join-Path $work 'Google/Chrome/Application'
 $edge = Join-Path $work 'Microsoft/Edge/Application'
 New-Item -ItemType Directory -Force $chrome,$edge | Out-Null
-gcc -std=c17 -Wall -Wextra -Werror -municode c/launcher/fixture.c -lwinhttp -o "$Output/fixture.exe"
+gcc -std=c17 -Wall -Wextra -Werror -static -municode c/launcher/fixture.c -lws2_32 -o "$Output/fixture.exe"
 if ($LASTEXITCODE) { throw 'Fixture build failed' }
 Copy-Item -LiteralPath "$Output/fixture.exe" -Destination "$chrome/chrome.exe"
 Copy-Item -LiteralPath "$chrome/chrome.exe" -Destination "$edge/msedge.exe"
@@ -16,6 +16,7 @@ function Start-ExplorerTest([string]$arguments, [bool]$failChrome = $false) {
     $info.WorkingDirectory = $work
     $info.RedirectStandardOutput = $true
     foreach ($key in 'ProgramFiles','ProgramFiles(x86)','LOCALAPPDATA','TMP','TEMP') {
+        [void]$info.Environment.Remove($key)
         $info.Environment[$key] = $work
     }
     [void]$info.Environment.Remove('FAIL_CHROME')
@@ -70,6 +71,7 @@ foreach ($fail in $false,$true) {
     try {
         $trace = $proc.StandardOutput.ReadToEndAsync()
         if (!$proc.WaitForExit(45000)) {
+            Get-CimInstance Win32_Process -Filter "ParentProcessId = $($proc.Id)" | Select-Object Name,ExecutablePath | Out-Host
             $proc.Kill($true)
             $proc.WaitForExit()
             throw "Launcher timed out. $($trace.Result)"
