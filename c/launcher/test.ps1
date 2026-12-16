@@ -15,7 +15,7 @@ function Start-ExplorerTest([string]$arguments, [bool]$failChrome = $false) {
     $info.CreateNoWindow = $true
     $info.WorkingDirectory = $work
     $info.RedirectStandardOutput = $true
-    foreach ($key in 'ProgramFiles','ProgramFiles(x86)','LOCALAPPDATA','TMP','TEMP') {
+    foreach ($key in 'WWW_EXPLORER_FIXTURE_ROOT','TMP','TEMP') {
         [void]$info.Environment.Remove($key)
         $info.Environment[$key] = $work
     }
@@ -76,7 +76,7 @@ foreach ($fail in $false,$true) {
             $proc.WaitForExit()
             throw "Launcher timed out. $($trace.Result)"
         }
-        if ($proc.ExitCode) { throw "Launcher failed ($($proc.ExitCode)). $($trace.Result)" }
+        if ($proc.ExitCode -or $trace.Result.Contains("browser path matches 0")) { throw "Launcher failed ($($proc.ExitCode)). $($trace.Result)" }
     } finally {
         if (!$proc.HasExited) { $proc.Kill() }
         $proc.Dispose()

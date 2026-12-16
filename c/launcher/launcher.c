@@ -86,9 +86,13 @@ static int app(void)
     for (size_t i = 0; i < ARRAYSIZE(apps); ++i) {
         wchar_t tried[ARRAYSIZE(roots)][1024];
         size_t count = 0;
-        for (size_t j = 0; j < ARRAYSIZE(roots); ++j) {
+        // Windows may restore ProgramFiles from machine settings at startup.
+        // A diagnostic run must never fall back to an installed browser.
+        size_t root_count = diagnostics ? 1 : ARRAYSIZE(roots);
+        for (size_t j = 0; j < root_count; ++j) {
             wchar_t root[1024], exe[1280];
-            DWORD n = GetEnvironmentVariableW(roots[j], root, ARRAYSIZE(root));
+            const wchar_t *variable = diagnostics ? L"WWW_EXPLORER_FIXTURE_ROOT" : roots[j];
+            DWORD n = GetEnvironmentVariableW(variable, root, ARRAYSIZE(root));
             if (n < 3 || n >= ARRAYSIZE(root) || root[1] != L':' || root[2] != L'\\') continue;
             size_t k = 0;
             while (k < count && _wcsicmp(tried[k], root)) ++k;
