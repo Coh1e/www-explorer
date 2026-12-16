@@ -78,6 +78,10 @@ jobs:
         run: cargo run --locked -p xtask -- release
       - name: Check embedded assets and run the standalone EXE with an isolated browser fixture
         run: cargo test --locked --release -p www-explorer --features embed
+      - name: Verify the tested files still match the release checksums
+        shell: bash
+        working-directory: target/release
+        run: sha256sum --check --strict SHA256SUMS
 
       - name: Stage release artifacts
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')

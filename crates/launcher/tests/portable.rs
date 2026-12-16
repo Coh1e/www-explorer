@@ -90,12 +90,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 break;
             }
             if std::time::Instant::now() >= deadline {
-                let children = child_names(child.id());
                 child.kill()?;
                 child.wait()?;
-                return Err(
-                    format!("launcher timed out: {} children={children:?}", diagnostic()).into(),
-                );
+                return Err(format!("launcher timed out: {}", diagnostic()).into());
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
@@ -122,46 +119,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     println!("Portable launch, isolated profile, browser fallback and teardown verified.");
     Ok(())
-}
-
-// Snapshot only on timeout. Report the launcher's direct child names, never
-// command lines, unrelated process names or the contents of a user profile.
-#[cfg(windows)]
-fn child_names(pid: u32) -> std::io::Result<Vec<String>> {
-    use windows_sys::Win32::{
-        Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
-        System::Diagnostics::ToolHelp::{
-            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
-            TH32CS_SNAPPROCESS,
-        },
-    };
-    let mut names = Vec::new();
-    let mut entry = PROCESSENTRY32W {
-        dwSize: size_of::<PROCESSENTRY32W>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: The snapshot is owned until CloseHandle. The local entry is
-    // writable and initialized with the size required by the snapshot API.
-    unsafe {
-        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snapshot == INVALID_HANDLE_VALUE {
-            return Err(std::io::Error::last_os_error());
-        }
-        let mut valid = Process32FirstW(snapshot, &mut entry);
-        while valid != 0 {
-            if entry.th32ParentProcessID == pid {
-                let name = entry
-                    .szExeFile
-                    .split(|c| *c == 0)
-                    .next()
-                    .unwrap_or_default();
-                names.push(String::from_utf16_lossy(name));
-            }
-            valid = Process32NextW(snapshot, &mut entry);
-        }
-        CloseHandle(snapshot);
-    }
-    Ok(names)
 }
 
 #[cfg(windows)]
