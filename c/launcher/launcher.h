@@ -10,6 +10,7 @@
 typedef struct {
     SOCKET listener;
     char host[32];
+    unsigned port;
     HANDLE stop, thread;
 } Server;
 

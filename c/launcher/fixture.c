@@ -34,10 +34,13 @@ int wmain(int argc, wchar_t **argv)
     WinHttpCloseHandle(req);
     WinHttpCloseHandle(server);
     WinHttpCloseHandle(session);
-    f = _wfopen(L"runs.txt", L"a, ccs=UTF-8");
-    if (!f) return 8;
     bool chrome = wcsstr(argv[0], L"chrome.exe") != NULL;
-    fwprintf(f, L"%ls|%ls|%u\n", chrome ? L"chrome" : L"edge", profile, port);
-    fclose(f);
+    wchar_t line[2048];
+    if (FAILED(StringCchPrintfW(line, ARRAYSIZE(line), L"%ls|%ls|%u\n",
+                                chrome ? L"chrome" : L"edge", profile, port))) return 8;
+    char utf8[8192];
+    int bytes = WideCharToMultiByte(CP_UTF8, 0, line, (int)wcslen(line), utf8, sizeof utf8, NULL, NULL);
+    f = _wfopen(L"runs.txt", L"ab");
+    if (!f || bytes <= 0 || fwrite(utf8, 1, bytes, f) != (size_t)bytes || fclose(f)) return 8;
     return chrome && _wgetenv(L"FAIL_CHROME") ? 9 : 0;
 }

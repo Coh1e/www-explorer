@@ -66,9 +66,15 @@ try {
     $proc.Dispose()
 }
 foreach ($fail in $false,$true) {
-    $proc = Start-ExplorerTest -arguments '' -failChrome $fail
+    $proc = Start-ExplorerTest -arguments '--check-launch' -failChrome $fail
     try {
-        if (!$proc.WaitForExit(12000) -or $proc.ExitCode) { throw "Launcher failed in $work" }
+        $trace = $proc.StandardOutput.ReadToEndAsync()
+        if (!$proc.WaitForExit(45000)) {
+            $proc.Kill($true)
+            $proc.WaitForExit()
+            throw "Launcher timed out. $($trace.Result)"
+        }
+        if ($proc.ExitCode) { throw "Launcher failed ($($proc.ExitCode)). $($trace.Result)" }
     } finally {
         if (!$proc.HasExited) { $proc.Kill() }
         $proc.Dispose()

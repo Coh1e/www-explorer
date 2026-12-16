@@ -156,7 +156,8 @@ bool server_start(Server *s, unsigned short port)
         bind(s->listener, (struct sockaddr *)&addr, len) ||
         getsockname(s->listener, (struct sockaddr *)&addr, &len) ||
         ioctlsocket(s->listener, FIONBIO, &nonblocking) || listen(s->listener, SOMAXCONN)) goto fail;
-    snprintf(s->host, sizeof s->host, "127.0.0.1:%u", (unsigned)ntohs(addr.sin_port));
+    s->port = ntohs(addr.sin_port);
+    snprintf(s->host, sizeof s->host, "127.0.0.1:%u", s->port);
     s->stop = CreateEventW(NULL, TRUE, FALSE, NULL);
     if (!s->stop) goto fail;
     s->thread = CreateThread(NULL, 0, serve, s, 0, NULL);

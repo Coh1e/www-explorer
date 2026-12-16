@@ -1,6 +1,12 @@
 #include "launcher.h"
 #include <strsafe.h>
 
+static bool diagnostics;
+static void report(const char *step, DWORD code)
+{
+    if (diagnostics) { printf("%s %lu\n", step, code); fflush(stdout); }
+}
+
 typedef struct { DWORD pid; bool visible; } WindowSearch;
 
 static BOOL CALLBACK visit(HWND window, LPARAM data)
@@ -21,6 +27,7 @@ static int watch(PROCESS_INFORMATION *pi)
         if (wait == WAIT_OBJECT_0) {
             DWORD status;
             if (!GetExitCodeProcess(pi->hProcess, &status)) return -1;
+            report("browser exit", status);
             return opened || !status ? 0 : 1;
         }
         if (wait != WAIT_TIMEOUT) return -1;
@@ -40,25 +47,27 @@ static int watch(PROCESS_INFORMATION *pi)
 static int launch(const wchar_t *exe)
 {
     Server server;
-    if (!server_start(&server, 0)) return -1;
+    if (!server_start(&server, 0)) { report("server", WSAGetLastError()); return -1; }
     Profile profile;
-    if (!profile_create(&profile)) { server_stop(&server); return -1; }
+    if (!profile_create(&profile)) { report("profile", GetLastError()); server_stop(&server); return -1; }
     wchar_t args[4096];
     STARTUPINFOW startup = {.cb = sizeof startup};
     PROCESS_INFORMATION process;
     int result = 1;
     if (SUCCEEDED(StringCchPrintfW(args, ARRAYSIZE(args),
-        L"\"%ls\" \"--user-data-dir=%ls\" --app=http://%hs/ --no-first-run "
+        L"\"%ls\" \"--user-data-dir=%ls\" --app=http://127.0.0.1:%u/ --no-first-run "
         L"--no-default-browser-check --disable-background-mode --disable-background-networking "
-        L"--disable-sync --disable-extensions", exe, profile.path + 4, server.host)) &&
+        L"--disable-sync --disable-extensions", exe, profile.path + 4, server.port)) &&
         CreateProcessW(exe, args, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process)) {
+        report("browser started", process.dwProcessId);
         CloseHandle(process.hThread);
         result = watch(&process);
         CloseHandle(process.hProcess);
-    }
+    } else report("launch", GetLastError());
     server_stop(&server);
     if (result < 0) { CloseHandle(profile.guard); return -1; }
-    return profile_clean(&profile) ? result : -1;
+    if (!profile_clean(&profile)) { report("cleanup", GetLastError()); return -1; }
+    return result;
 }
 
 static int app(void)
@@ -114,7 +123,8 @@ int wmain(int argc, wchar_t **argv)
 {
     WSADATA data;
     if (WSAStartup(MAKEWORD(2,2), &data)) return 1;
-    int result = argc == 1 ? app() : serve(argc, argv);
+    diagnostics = argc == 2 && !wcscmp(argv[1], L"--check-launch");
+    int result = argc == 1 || diagnostics ? app() : serve(argc, argv);
     WSACleanup();
     if (result && argc == 1)
         MessageBoxW(NULL, result == 1 ? L"无法启动 Chrome 或 Edge。" :
