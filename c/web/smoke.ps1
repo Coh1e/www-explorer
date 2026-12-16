@@ -1,4 +1,4 @@
-param([string]$Site = 'target/dom-smoke', [string]$Expected = 'PASS', [switch]$Probe, [switch]$Offline)
+param([string]$Site = 'target/dom-smoke', [string]$Expected = 'PASS', [switch]$Probe, [switch]$Offline, [switch]$Large)
 $ErrorActionPreference = 'Stop'
 $out = "target/smoke-$([guid]::NewGuid())"
 & ./c/launcher/build.ps1 -Site $Site -Output $out
@@ -13,6 +13,7 @@ $server = [Diagnostics.Process]::Start($info)
 try {
     $url = $server.StandardOutput.ReadLineAsync().WaitAsync([timespan]::FromSeconds(5)).Result
     if ($url -notmatch '^http://127\.0\.0\.1:\d+/$') { throw 'Invalid loopback URL' }
+    if ($Large) { $url += '?large'; $Expected='LARGE PASS' }
     $dir = (Resolve-Path $out).Path
     $argsList = @('--headless','--disable-background-networking','--disable-sync','--no-first-run',
         '--disable-extensions','--no-default-browser-check','--disable-gpu','--enable-logging=stderr',
@@ -20,7 +21,7 @@ try {
         '--disable-component-update','--disable-default-apps','--disable-background-mode','--enable-precise-memory-info',
         "--user-data-dir=`"$dir/profile`"", '--remote-debugging-port=0','about:blank')
     $proc = Start-Process -FilePath $chrome -ArgumentList $argsList -PassThru -WindowStyle Hidden -RedirectStandardOutput "$out/dom.txt" -RedirectStandardError "$out/log.txt"
-    $deadline = [DateTime]::UtcNow.AddSeconds($(if ($Probe -and $Site -eq 'target/c2-probe') { 900 } else { 30 }))
+    $deadline = [DateTime]::UtcNow.AddSeconds($(if ($Large -or ($Probe -and $Site -eq 'target/c2-probe')) { 900 } else { 30 }))
     $started = $false
     $disconnected = $false
     if ($Offline) { $Expected = 'OFFLINE PASS' }

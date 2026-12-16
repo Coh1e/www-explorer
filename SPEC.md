@@ -346,6 +346,15 @@ Notes       Personal account
 ./c/web/smoke.ps1 -Site target/c2-picker -Expected 'PICKER rejected AbortError' -Probe
 ```
 
+### 10.2 C 版迁移验收记录
+
+2026-12-16 使用合成数据验证。结果限于所列版本和环境。
+
+- Windows、Chrome for Testing 159.0.8154.107 上的[浏览器回归](c/web/smoke.c)打开 11 个样本，覆盖十种格式，其中 JPEG2000 同时测试 JP2 和 J2K。测试检查画布、文字层、书签、重新授权后恢复页码和中断索引后的继续扫描。内置 DroidSansFallback 在首次使用时解压，SHA-256 与原始字体一致。
+- 完整应用在 OPFS 中扫描 100000 个空文件、一个目录和一本 CBZ，用时 17549 毫秒，不含创建样本。索引开始返回数据后用模糊搜索打开 CBZ 并翻到第二页。结束时主线程 WASM 线性内存 25427968 字节，不包括 Worker、JS 堆和浏览器文件句柄。
+- 原生和 WASM 测试均通过 SQLite、密码库读写和 PyKeePass 4.2.0 回读。KeePass 2.62 的 PwDatabase 和 KeePassXC 2.7.10 的 db-info 均能打开由 C 写回的 KDBX 3.1 升级样本和两种 KDBX 4 样本。[浏览器写回测试](c/web/vault_smoke.c)在 OPFS 中验证加密备份、保存及外部冲突，停止覆盖后核对文件哈希。独立客户端复查属于测试流程，运行时由 C 编解码器解密候选文件并与草稿比对。
+- 生产站点完成缓存后关闭回环服务器，刷新页面仍能启动。Windows 启动器通过内嵌资源哈希、HTTP、浏览器替身优先级、独立临时配置清理测试。尚未覆盖真实多设备迁移、系统剪贴板、真机触控、物理目录授权中途撤销及旧 PWA 升级失败。
+
 ## 尚待技术验证
 
 | 问题 | 验证重点 |

@@ -12,7 +12,57 @@ static const char *files[] = {"comic.cbz","page.jbig2","picture.j2k","picture.jp
 static unsigned next, opened;
 static Js transfer, test_root, stream, comic;
 static int phase;
-static bool resumed;
+static bool resumed,large,started,read_during_scan;
+static unsigned generated;
+static Js bulk;
+static double began;
+static void generate(Js result,bool failed,void *arg)
+{
+    (void)arg;
+    if (failed) { element(body(),"output","LARGE SETUP FAILED"); return; }
+    if (!bulk) bulk=keep(result);
+    if (generated==100000) {
+        drop(bulk);
+        phase=4;
+        began=emscripten_get_now();
+        choose_directory(test_root);
+        return;
+    }
+    Js calls=create("Array"),opts=object();
+    set(opts,"create",YES);
+    for (unsigned i=0;i<200;i++) {
+        size_t mark=scope();
+        char filename[32]; snprintf(filename,sizeof filename,"item%06u.bin",generated++);
+        call(calls,"push",call(bulk,"getFileHandle",str(filename),opts));
+        unwind(mark);
+    }
+    then(call(global("Promise"),"all",calls),generate,NULL);
+}
+static void find_comic(void *unused)
+{
+    (void)unused;
+    size_t mark=scope();
+    Js doc=global("document");
+    Js options=object();
+    set(options,"key",str("/")); set(options,"bubbles",YES);
+    call(doc,"dispatchEvent",create("KeyboardEvent",str("keydown"),options));
+    Js input=call(main_area,"querySelector",str("input"));
+    if (truth(input)) {
+        set(input,"value",str("cmcz"));
+        call(input,"dispatchEvent",create("Event",str("input")));
+        Js row=call(main_area,"querySelector",str("button[title='comic.cbz']"));
+        if (truth(row)) call(row,"click");
+        else element(body(),"output","LARGE SEARCH FAILED");
+    } else element(body(),"output","LARGE KEY FAILED");
+    unwind(mark);
+}
+void smoke_progress(size_t count)
+{
+    if (phase==4 && count>=2048 && !started) {
+        started=true;
+        emscripten_async_call(find_comic,NULL,10);
+    }
+}
 void smoke_checkpoint(void) { resumed=true; }
 
 static void load(void);
@@ -60,11 +110,17 @@ void smoke_start(void)
     if (font && n>0) br_sha256_update(&sha,font,n);
     br_sha256_out(&sha,hash);
     if (memcmp(hash,expected,32)) { element(body(),"output","FONT FAILED"); return; }
+    large=!strcmp(string(get(global("location"),"search")),"?large");
     transfer = keep(create("DataTransfer"));
     load();
 }
 void smoke_list(size_t count)
 {
+    if (phase==4) {
+        printf("Large scan %zu %.0f ms, main WASM %.0f bytes\n",count,emscripten_get_now()-began,number(get(module("HEAPU8"),"byteLength")));
+        element(body(),"output",count==100002 && read_during_scan ? "LARGE PASS":"LARGE FAILED");
+        return;
+    }
     if (phase==3) {
         if (count==2) open_item(vault_path(item_at(0)->row.path)?0:1);
         return;
@@ -100,6 +156,11 @@ static void populate(Js value, bool failed, void *arg)
     case 3: then(call(stream, "close"), populate, (void *)4); break;
     case 4:
         drop(stream); drop(comic);
+        if (large) {
+            Js opts=object(); set(opts,"create",YES);
+            then(call(test_root,"getDirectoryHandle",str("bulk"),opts),generate,NULL);
+            return;
+        }
         phase = 1;
         choose_directory(test_root);
         break;
@@ -127,6 +188,11 @@ static void advance(void *arg)
 }
 void smoke_page(const Item *item, int page, int pages)
 {
+    if (phase==4) {
+        if (!page) reader_key("j");
+        else read_during_scan=pages==2;
+        return;
+    }
     if (phase) {
         if (phase == 1 && page == 0) { reader_key("j"); return; }
         if (page != 1 || pages != 2) { message("Wrong page"); return; }

@@ -142,20 +142,45 @@ static int compare(const void *x, const void *y)
     return direction * strcmp(a.path, b.path);
 }
 
+static unsigned query_id;
+static size_t cursor;
+static void paint(Js,int);
+static void scan_matches(void *context)
+{
+    if ((uintptr_t)context!=query_id || mode!=LIST || !filter || !*filter) return;
+    size_t mark=scope(), old=total;
+    size_t limit=cursor+8192;
+    if (limit>count) limit=count;
+    while (cursor<limit) {
+        Item *it=items+cursor;
+        if (fuzzy(it->row.path,filter) || (it->title && fuzzy(it->title,filter)) ||
+            (it->author && fuzzy(it->author,filter))) visible[total++]=cursor;
+        ++cursor;
+    }
+    if (cursor<count) emscripten_async_call(scan_matches,context,0);
+    else if (total) {
+        size_t active=visible[selected];
+        qsort(visible,total,sizeof *visible,compare);
+        for (size_t i=0;i<total;i++) if (visible[i]==active) { selected=i; break; }
+    }
+    if (limit>8192 && (old!=total || cursor==count)) paint(0,0);
+    unwind(mark);
+}
 static void rebuild(void)
 {
     const char *dir = dir_path();
     size_t len = strlen(dir);
     total = 0;
+    ++query_id;
+    if (filter && *filter) {
+        selected=cursor=0;
+        scan_matches((void *)(uintptr_t)query_id);
+        return;
+    }
     for (size_t i = 0; i < count; ++i) {
         const char *p = items[i].row.path;
-        if (filter && *filter) {
-            if (!fuzzy(p, filter) && !(items[i].title && fuzzy(items[i].title, filter)) &&
-                !(items[i].author && fuzzy(items[i].author, filter))) continue;
-        } else {
-            if (len && (strncmp(p, dir, len) || p[len] != '/')) continue;
-            if (strchr(p + (len ? len+1 : 0), '/')) continue;
-        }
+        if (len && (strncmp(p, dir, len) || p[len] != '/')) continue;
+        if (strchr(p + (len ? len+1 : 0), '/')) continue;
         visible[total++] = i;
     }
     if (total) qsort(visible, total, sizeof *visible, compare);
@@ -599,8 +624,11 @@ static void worker_reply(Js event, int ticket)
             }
             unwind(mark);
         }
+#ifdef SMOKE
+        if (mode==LIST && kind==LIST_NAMES) smoke_progress(count);
+#endif
         double now = emscripten_get_now();
-        if (mode == LIST && (!total || now > next_update)) {
+        if (mode == LIST && now > next_update) {
             refresh_rows();
             next_update = now+180;
         }

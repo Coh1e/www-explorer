@@ -14,4 +14,4 @@ bash c/vault/deps.sh
 emcmake cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release -DMUPDF_SOURCE="$src" \
     -DSITE_DIR="$PWD/$site" -DEXPLORER_SMOKE="$smoke" -DBUILD_TESTING="$smoke"
 cmake --build "$build" --parallel 6
-ctest --test-dir "$build" --output-on-failure
+if [[ "$smoke" == ON ]]; then ctest --test-dir "$build" --output-on-failure; fi

@@ -13,12 +13,6 @@
 
 改动文档后，检查相对链接并运行 `git diff --check`。
 
-引入 `Cargo.toml` 后，为行为变更补充测试，并在仓库根目录运行以下检查。
-
-```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets
-cargo test --workspace
-```
+为行为变更补充测试。在已准备好依赖的环境中按 [README.md](README.md) 的验证步骤运行 CMake 和 CTest，检查原生 C、WASM、独立密码库回读及合成文档。更改发布文件时同步更新 [源码清单](c/source.txt)，确认发布包不含测试数据。
 
 涉及浏览器或 Windows 启动器时，按规格第 10 节验证相关场景，说明未验证项。

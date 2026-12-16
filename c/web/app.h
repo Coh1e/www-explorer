@@ -35,6 +35,7 @@ void choose_files(Js files);
 #ifdef SMOKE
 void smoke_start(void);
 void smoke_checkpoint(void);
+void smoke_progress(size_t count);
 void smoke_list(size_t count);
 void smoke_page(const Item *item, int page, int pages);
 #endif

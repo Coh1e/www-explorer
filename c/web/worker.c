@@ -193,7 +193,7 @@ static void sizes(Js results, bool failed, void *arg)
         drop(iterator); iterator = 0;
         sqlite3_free(directory); directory = NULL;
 #ifdef SMOKE
-        if (interrupt_scan) {
+        if (interrupt_scan && !truth(call(entries,"has",str("bulk")))) {
             ended=true;
             flush();
             wait_saved((void *)DONE);
