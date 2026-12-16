@@ -10,7 +10,8 @@ if [[ ${2:-} == smoke ]]; then
     smoke=ON
 fi
 bash c/sqlite.sh
+bash c/vault/deps.sh
 emcmake cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release -DMUPDF_SOURCE="$src" \
-    -DSITE_DIR="$PWD/$site" -DEXPLORER_SMOKE="$smoke"
+    -DSITE_DIR="$PWD/$site" -DEXPLORER_SMOKE="$smoke" -DBUILD_TESTING="$smoke"
 cmake --build "$build" --parallel 6
 ctest --test-dir "$build" --output-on-failure
