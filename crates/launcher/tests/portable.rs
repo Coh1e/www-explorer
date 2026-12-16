@@ -9,14 +9,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     use std::{env, fs, path::Path, process::Command};
 
     if env::args_os().any(|a| a.to_string_lossy().starts_with("--app=")) {
-        return browser_fixture();
+        let witness = env::var_os("EXPLORER_TEST_WITNESS").ok_or("missing fixture path")?;
+        fs::write(&witness, "fixture started")?;
+        let result = browser_fixture();
+        if let Err(error) = &result {
+            fs::write(&witness, format!("fixture failed: {error}"))?;
+        }
+        return result;
     }
 
-    let sandbox = tempfile::tempdir()?;
+    // Keep the stand-in executables in the same build tree as the tested
+    // program, independent of the runner's system-wide TEMP settings.
+    let build = Path::new(env!("CARGO_BIN_EXE_www-explorer"))
+        .parent()
+        .ok_or("missing release directory")?;
+    let sandbox = tempfile::tempdir_in(build)?;
     let installation = sandbox.path().join("mock programs");
     let portable = sandbox.path().join("portable");
     let profiles = sandbox.path().join("profiles");
-    let witness = sandbox.path().join("observed.txt");
     let executable = portable.join("www-explorer.exe");
     fs::create_dir(&profiles)?;
     fs::create_dir(&portable)?;
@@ -30,6 +40,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut previous = None;
     for browser in ["chrome.exe", "msedge.exe"] {
+        let witness = sandbox.path().join(format!("{browser}.txt"));
+        let stderr = sandbox.path().join(format!("{browser}.log"));
         let mut child = Command::new(&executable)
             .current_dir(&portable)
             .env("ProgramFiles", &installation)
@@ -37,18 +49,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .env("LOCALAPPDATA", &installation)
             .env("TMP", &profiles)
             .env("TEMP", &profiles)
+            .env("SystemTemp", &profiles)
             .env("EXPLORER_TEST_WITNESS", &witness)
+            .stderr(fs::File::create(&stderr)?)
             .spawn()?;
+        let diagnostic = || {
+            let stage = fs::read_to_string(&witness).unwrap_or_else(|_| "no fixture report".into());
+            let error = fs::read_to_string(&stderr).unwrap_or_default();
+            format!("{browser}: {stage} {error}")
+        };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         loop {
             if let Some(exit) = child.try_wait()? {
-                assert!(exit.success(), "launcher exited with {exit}");
+                assert!(
+                    exit.success(),
+                    "launcher exited with {exit}: {}",
+                    diagnostic()
+                );
                 break;
             }
             if std::time::Instant::now() >= deadline {
                 child.kill()?;
                 child.wait()?;
-                return Err("launcher did not shut down after fixture exit".into());
+                return Err(format!("launcher timed out: {}", diagnostic()).into());
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
@@ -56,7 +79,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut lines = observation.lines();
         assert_eq!(lines.next(), Some(browser));
         let profile = Path::new(lines.next().ok_or("missing profile")?);
-        assert!(profile.starts_with(&profiles));
+        assert_eq!(
+            profile.parent().ok_or("missing parent")?.canonicalize()?,
+            profiles.canonicalize()?
+        );
         assert!(!profile.exists());
         assert_ne!(previous.as_deref(), Some(profile));
         previous = Some(profile.to_owned());
@@ -85,7 +111,12 @@ fn browser_fixture() -> Result<(), Box<dyn std::error::Error>> {
 
     let flag = |prefix: &str| env::args().find_map(|a| a.strip_prefix(prefix).map(str::to_owned));
     let profile = flag("--user-data-dir=").ok_or("missing temporary profile")?;
-    assert!(Path::new(&profile).starts_with(env::temp_dir()));
+    let parent = Path::new(&profile)
+        .parent()
+        .ok_or("missing profile parent")?;
+    if parent.canonicalize()? != env::temp_dir().canonicalize()? {
+        return Err("profile outside the test temp directory".into());
+    }
     fs::write(Path::new(&profile).join("fake-cache"), b"synthetic")?;
     let url = flag("--app=http://").ok_or("missing application URL")?;
     let addr: SocketAddr = url.trim_end_matches('/').parse()?;
