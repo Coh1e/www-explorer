@@ -6,9 +6,15 @@ fn main() {}
 
 #[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    use std::{env, fs, path::Path, process::Command};
+    use std::{
+        env, fs,
+        path::Path,
+        process::{Command, Stdio},
+    };
 
-    if env::args_os().any(|a| a.to_string_lossy().starts_with("--app=")) {
+    // A malformed command line must fail the fixture, not start another test.
+    let current = env::current_exe()?;
+    if current.ends_with("chrome.exe") || current.ends_with("msedge.exe") {
         let witness = env::var_os("EXPLORER_TEST_WITNESS").ok_or("missing fixture path")?;
         fs::write(&witness, "fixture started")?;
         let result = browser_fixture();
@@ -23,7 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let build = Path::new(env!("CARGO_BIN_EXE_www-explorer"))
         .parent()
         .ok_or("missing release directory")?;
-    let sandbox = tempfile::tempdir_in(build)?;
+    let sandbox = tempfile::tempdir_in(std::path::absolute(build)?)?;
     let installation = sandbox.path().join("mock programs");
     let portable = sandbox.path().join("portable");
     let profiles = sandbox.path().join("profiles");
@@ -35,28 +41,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let edge = installation.join("Microsoft/Edge/Application/msedge.exe");
     for fixture in [&chrome, &edge] {
         fs::create_dir_all(fixture.parent().ok_or("no mock program directory")?)?;
-        fs::copy(env::current_exe()?, fixture)?;
+        fs::copy(&current, fixture)?;
     }
 
     let mut previous = None;
     for browser in ["chrome.exe", "msedge.exe"] {
         let witness = sandbox.path().join(format!("{browser}.txt"));
         let stderr = sandbox.path().join(format!("{browser}.log"));
+        // Child processes must see only the simulated installation. Preserve
+        // the runner's process tracking and Windows' system directories.
+        let system_vars = ["SystemRoot", "WINDIR", "SystemDrive", "RUNNER_TRACKING_ID"]
+            .into_iter()
+            .filter_map(|key| env::var_os(key).map(|value| (key, value)));
         let mut child = Command::new(&executable)
             .current_dir(&portable)
+            .env_clear()
+            .envs(system_vars)
             .env("ProgramFiles", &installation)
             .env("ProgramFiles(x86)", &installation)
+            .env("ProgramW6432", &installation)
             .env("LOCALAPPDATA", &installation)
             .env("TMP", &profiles)
             .env("TEMP", &profiles)
             .env("SystemTemp", &profiles)
             .env("EXPLORER_TEST_WITNESS", &witness)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
             .stderr(fs::File::create(&stderr)?)
             .spawn()?;
         let diagnostic = || {
             let stage = fs::read_to_string(&witness).unwrap_or_else(|_| "no fixture report".into());
             let error = fs::read_to_string(&stderr).unwrap_or_default();
-            format!("{browser}: {stage} {error}")
+            let dirs = fs::read_dir(&profiles).map(|entries| entries.count()).ok();
+            format!(
+                "{browser}: {stage} {error} (chrome={}, edge={}, profiles={dirs:?})",
+                chrome.is_file(),
+                edge.is_file()
+            )
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         loop {
@@ -69,9 +90,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 break;
             }
             if std::time::Instant::now() >= deadline {
+                let children = child_names(child.id());
                 child.kill()?;
                 child.wait()?;
-                return Err(format!("launcher timed out: {}", diagnostic()).into());
+                return Err(
+                    format!("launcher timed out: {} children={children:?}", diagnostic()).into(),
+                );
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
@@ -98,6 +122,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     println!("Portable launch, isolated profile, browser fallback and teardown verified.");
     Ok(())
+}
+
+// Snapshot only on timeout. Report the launcher's direct child names, never
+// command lines, unrelated process names or the contents of a user profile.
+#[cfg(windows)]
+fn child_names(pid: u32) -> std::io::Result<Vec<String>> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
+        System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        },
+    };
+    let mut names = Vec::new();
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: The snapshot is owned until CloseHandle. The local entry is
+    // writable and initialized with the size required by the snapshot API.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut valid = Process32FirstW(snapshot, &mut entry);
+        while valid != 0 {
+            if entry.th32ParentProcessID == pid {
+                let name = entry
+                    .szExeFile
+                    .split(|c| *c == 0)
+                    .next()
+                    .unwrap_or_default();
+                names.push(String::from_utf16_lossy(name));
+            }
+            valid = Process32NextW(snapshot, &mut entry);
+        }
+        CloseHandle(snapshot);
+    }
+    Ok(names)
 }
 
 #[cfg(windows)]
