@@ -14,7 +14,7 @@ typedef struct {
     int mark_count;
 } Item;
 
-enum Mode { HOME, LIST, READING, VAULT };
+enum Mode { HOME, LIST, READING, VAULT, PREVIEW };
 extern enum Mode mode;
 extern Js main_area, notice;
 extern int session;
@@ -28,7 +28,7 @@ void show_list(void);
 void open_item(size_t index);
 void close_reader(void);
 Item *item_at(size_t index);
-void read_item(size_t index, Js bytes);
+void read_item(size_t index, Js bytes, bool preview);
 void reader_key(const char *key);
 void choose_directory(Js handle);
 void choose_files(Js files);

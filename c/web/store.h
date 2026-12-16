@@ -12,6 +12,8 @@ bool store_pending(Store *store);
 void state_open(Js root);
 void state_close(void);
 void state_position(const char *path, const char *selected, int order, int direction);
+bool browser_pdf(void);
+void toggle_pdf(Js event, int unused);
 void state_book(Item *item);
 void state_restore(Item *item);
 const char *state_directory(void);

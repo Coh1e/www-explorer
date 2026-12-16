@@ -55,6 +55,21 @@ static void save(void)
     if (state_write(store_db(state), json)) message("阅读状态校验失败，未写入。");
     else store_commit(state);
 }
+static bool temporary_pdf;
+bool browser_pdf(void)
+{
+    return model ? truth(get(model,"browser_pdf")):temporary_pdf;
+}
+void toggle_pdf(Js event,int unused)
+{
+    (void)event; (void)unused;
+    if (model) {
+        set(model,"browser_pdf",browser_pdf() ? NO:YES);
+        save();
+    } else temporary_pdf=!temporary_pdf;
+    show_list();
+}
+
 void state_position(const char *path, const char *selected, int order, int direction)
 {
     if (!model) return;

@@ -19,7 +19,9 @@ static size_t count, capacity, *visible, total, selected, directory;
 static int order, direction = 1;
 static char *filter;
 static bool loading, busy;
-static bool navigated;
+static bool navigated, preview;
+static Js popup;
+static void open_as(size_t index, bool transient);
 static Js worker, cached;
 static bool paused;
 static double next_update, cached_until;
@@ -69,6 +71,7 @@ Js button(Js parent, const char *label, Handler action, int id)
 static void reset(void)
 {
     ++session;
+    if (popup) { call(popup,"close"); drop(popup); popup=0; }
     vault_lock();
     close_reader();
     state_close();
@@ -166,6 +169,28 @@ static void pick_row(Js event, int id)
     selected = id;
     open_item(visible[id]);
 }
+static unsigned gesture;
+static size_t held;
+static void long_press(void *arg)
+{
+    if (mode!=LIST || (uintptr_t)arg!=gesture || held>=count) return;
+    size_t mark=scope();
+    open_as(held,true);
+    unwind(mark);
+}
+static void touch_row(Js event,int id)
+{
+    ++gesture;
+    if (id<0 || (size_t)id>=total || strcmp(string(get(event,"pointerType")),"touch")) return;
+    selected=id;
+    held=visible[id];
+    emscripten_async_call(long_press,(void *)(uintptr_t)gesture,500);
+}
+static void no_menu(Js event,int id)
+{
+    (void)id;
+    if (!strcmp(string(get(event,"pointerType")),"touch")) call(event,"preventDefault");
+}
 static void paint(Js event, int unused)
 {
     (void)event; (void)unused;
@@ -189,6 +214,8 @@ static void paint(Js event, int unused)
         if ((size_t)i == selected) style(row, "background", "#eaf1ff");
         const char *name = filter && *filter ? r->path : basename_of(r->path);
         Js link = button(row, name, pick_row, i);
+        listen(link,"pointerdown",touch_row,i);
+        listen(link,"contextmenu",no_menu,0);
         if (r->folder) call(link, "append", str("/"));
         style(link, "fontWeight", r->folder ? "600" : "400");
         style(link, "flex", "1"); style(link, "overflow", "hidden");
@@ -267,15 +294,23 @@ static void search(Js event, int id)
 
 void show_list(void)
 {
+    ++gesture;
+    size_t restore = (mode==READING || mode==PREVIEW || mode==VAULT) && total ? visible[selected] : ROOT;
     mode = LIST;
     clear(main_area);
     rebuild();
+    if (restore!=ROOT) for (size_t i=0;i<total;i++) if (visible[i]==restore) { selected=i; break; }
     Js heading = element(main_area, "h1", "Index of /");
     style(heading, "overflowWrap", "anywhere");
     style(heading, "fontSize", "clamp(23px, 4vw, 34px)");
     if (root) call(heading, "append", get(root, "name"), str("/"));
     if (directory != ROOT) call(heading, "append", str(dir_path()), str("/"));
     Js tools = bar(main_area);
+    Js settings=element(tools,"details",NULL);
+    element(settings,"summary","选项");
+    button(settings,browser_pdf()?"PDF · 浏览器":"PDF · 内置阅读器",toggle_pdf,0);
+    element(settings,"div","j / k 移动 · h 返回 · l 打开 · gg / G 首尾 · 空格或长按预览");
+    element(settings,"div","阅读时 t 目录 · / 搜索 · b 添加书签 · B 书签列表");
     if (root) {
         if (loading) {
             button(tools, paused ? "继续索引" : "暂停索引", index_action, paused ? RESUME : PAUSE);
@@ -309,16 +344,36 @@ void show_list(void)
     if (!total && !loading && !filter) element(content, "p", "空目录");
 }
 
+static void revoke(void *context)
+{
+    size_t mark=scope();
+    Js url=(uintptr_t)context;
+    call(global("URL"),"revokeObjectURL",url);
+    drop(url);
+    unwind(mark);
+}
 static void loaded(Js result, bool failed, void *context)
 {
     if ((int)(intptr_t)context != session) return;
     busy = false;
+    if (popup) {
+        if (failed) call(popup,"close");
+        else if (!truth(get(popup,"closed"))) {
+            Js parts=create("Array"), opts=object();
+            call(parts,"push",result); set(opts,"type",str("application/pdf"));
+            Js url=call(global("URL"),"createObjectURL",create("Blob",parts,opts));
+            set(popup,"location",url);
+            emscripten_async_call(revoke,(void *)(uintptr_t)keep(url),60000);
+        }
+        drop(popup); popup=0;
+        if (!failed) { message(""); return; }
+    }
     if (failed) { message("无法读取文件。请检查权限后重试。"); return; }
     size_t i = (size_t)number(get(handles, "opening"));
     if (i >= count) return;
     message("");
     if (vault_path(items[i].row.path)) unlock_screen(i, result, root);
-    else read_item(i, result);
+    else read_item(i, result, preview);
 }
 
 static void got_file(Js result, bool failed, void *context)
@@ -337,11 +392,36 @@ static void resolved(Js handle, bool failed, void *ticket)
     then(call(handle,"getFile"), got_file, ticket);
 }
 
-void open_item(size_t index)
+static void dismiss(Js e,int id)
+{
+    (void)e; (void)id; show_list();
+}
+void open_item(size_t index) { open_as(index,false); }
+static void open_as(size_t index,bool transient)
 {
     if (index >= count || busy) return;
     navigated = true;
+    preview=transient;
     Item *it = &items[index];
+    const char *format=reader_format(it->row.path);
+    if (preview && (!format || it->row.folder)) {
+        mode=PREVIEW; clear(main_area);
+        button(main_area,"退出预览",dismiss,0);
+        element(main_area,"h2",it->row.path);
+        if (it->row.folder) element(main_area,"p","目录");
+        else {
+            char info[96];
+            snprintf(info,sizeof info,"%lld B",(long long)it->row.size);
+            element(main_area,"p",it->row.size<0?"大小未知":info);
+        }
+        return;
+    }
+    if (!preview && !it->row.folder && format && !strcmp(format,"pdf") && browser_pdf()) {
+        Js tab=call(global("window"),"open",str("about:blank"),str("_blank"));
+        if (!truth(tab)) { message("请允许打开 PDF 窗口"); return; }
+        set(tab,"opener",NIL);
+        popup=keep(tab);
+    }
     state_position(dir_path(), it->row.path, order, direction);
     if (it->row.folder) {
         directory = index;
@@ -611,6 +691,10 @@ static bool key_action(const char *key)
     static bool g;
     Js active = get(global("document"), "activeElement");
     const char *tag = string(get(active, "tagName"));
+    if (mode==PREVIEW) {
+        if (!strcmp(key,"Escape") || !strcmp(key,"h") || !strcmp(key," ")) show_list();
+        return true;
+    }
     if (mode == VAULT) return vault_key(key, !strcmp(tag,"INPUT") || !strcmp(tag,"TEXTAREA") || !strcmp(tag,"SELECT"));
     if (!strcmp(tag, "INPUT") || !strcmp(tag, "TEXTAREA")) {
         if (!strcmp(key, "Escape")) { if (mode == LIST) up(0,0); else reader_key(key); }
@@ -629,7 +713,7 @@ static bool key_action(const char *key)
     else if (!strcmp(key, "h") || !strcmp(key,"Escape")) up(0,0);
     else if (!strcmp(key,"/")) search(0,0);
     else if (!strcmp(key,"l") || !strcmp(key,"Enter") || !strcmp(key," ")) {
-        if (total) open_item(visible[selected]);
+        if (total) open_as(visible[selected],!strcmp(key," "));
     } else return false;
     if (mode == LIST) reveal();
     return true;
@@ -678,6 +762,8 @@ int main(void)
         *(i ? &folder_input : &file_input) = keep(input);
     }
     emscripten_set_keydown_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, NULL, false, keydown);
+    listen(page,"pointerup",touch_row,-1);
+    listen(page,"pointercancel",touch_row,-1);
     vault_watch();
     home(0,0);
 #ifdef SMOKE

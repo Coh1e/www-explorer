@@ -11,12 +11,15 @@ static size_t current;
 static Js sheet, panel, page_label, bookmark_button;
 static double swipe_x, swipe_y, pinch, start_zoom;
 static unsigned search_id;
-static Item *book(void) { return item_at(current); }
+static Item temporary;
+static bool preview;
+static Item *book(void) { return preview ? &temporary:item_at(current); }
 
 void close_reader(void)
 {
     ++search_id;
     reader_close(&reader);
+    preview=false;
     drop(sheet); drop(panel); drop(page_label); drop(bookmark_button);
     sheet = panel = page_label = bookmark_button = 0;
 }
@@ -38,12 +41,14 @@ static bool marked(void)
 }
 static void update_mark(void)
 {
+    if (preview) return;
     set(bookmark_button, "textContent", str(marked() ? "★ 已收藏" : "☆ 书签"));
 }
 
 static void mark_page(Js e, int id)
 {
     (void)e; (void)id;
+    if (preview) return;
     Item *b = book();
     int i = 0;
     while (i < b->mark_count && b->marks[i] < (unsigned)b->page) ++i;
@@ -119,7 +124,7 @@ static void render(int index)
     float scale = fit(index)*b->zoom;
     if (reader_render(&reader, index, scale)) { message(reader.error); return; }
     b->page = index;
-    state_book(b);
+    if (!preview) state_book(b);
     message("");
     update_mark();
     char info[80];
@@ -289,13 +294,15 @@ static void touch(Js event, int action)
             step(0, x < swipe_x ? 1 : -1);
     }
 }
-void read_item(size_t index, Js buffer)
+void read_item(size_t index, Js buffer, bool transient)
 {
     size_t length = number(get(buffer, "byteLength"));
     unsigned char *bytes = malloc(length);
     if (!bytes || !length) { free(bytes); message("文件为空或内存不足"); return; }
     call(module("HEAPU8"), "set", create("Uint8Array", buffer), num((uintptr_t)bytes));
     current = index;
+    preview=transient;
+    if (preview) temporary=*item_at(index);
     double width = number(get(main_area, "clientWidth"));
     int rc = reader_open(&reader, book()->row.path, bytes, length, fmin(width, 780), 860, 18);
     free(bytes);
@@ -307,13 +314,13 @@ void read_item(size_t index, Js buffer)
     Js title = element(main_area, "h2", book()->row.path);
     style(title, "overflowWrap", "anywhere");
     Js tools = bar(main_area);
-    button(tools, "返回", back, 0);
+    button(tools, preview ? "退出预览":"返回", back, 0);
     button(tools, "上一页", step, -1);
     page_label = keep(element(tools, "span", NULL));
     button(tools, "下一页", step, 1);
     button(tools, "−", zoom, -1); button(tools, "+", zoom, 1);
     button(tools, "目录", toc, 0); button(tools, "搜索", find, 0);
-    bookmark_button = keep(button(tools, "☆ 书签", mark_page, 0));
+    if (!preview) bookmark_button = keep(button(tools, "☆ 书签", mark_page, 0));
     button(tools, "书签列表", marks, 0);
     panel = keep(bar(main_area));
     style(panel, "maxHeight", "28vh"); style(panel, "overflow", "auto");
