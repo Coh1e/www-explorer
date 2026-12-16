@@ -106,20 +106,32 @@ jobs:
           sha256sum --check --strict SHA256SUMS
           unzip -q www-explorer-web.zip -d dist
           test -f dist/index.html
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-          package-manager-cache: false
-      - run: npm install --global wrangler@4.173.1
-      - name: Deploy the tagged site to Cloudflare Pages
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: wrangler pages deploy dist --project-name=www-explorer --branch=main --commit-hash="$GITHUB_SHA"
-      - name: Publish GitHub release
+      - name: Publish GitHub release and update the Cloudflare Pages branch
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+        shell: bash
         run: |
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes \
-            www-explorer.exe www-explorer-web.zip SHA256SUMS
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9.-]+)?$ ]]
+          hash=$(sha256sum www-explorer-web.zip | cut -d ' ' -f 1)
+          gh auth setup-git --hostname github.com
+          git init --quiet --initial-branch=pages publish
+          git -C publish remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          previous=$(git -C publish ls-remote --heads origin refs/heads/pages)
+          if [[ -n "$previous" ]]; then
+            git -C publish fetch --depth=1 origin refs/heads/pages
+            git -C publish merge --ff-only FETCH_HEAD
+          fi
+          printf '%s %s\n' "$GITHUB_REF_NAME" "$hash" > publish/release.txt
+          git -C publish add release.txt
+          git -C publish -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "Publish $GITHUB_REF_NAME ($GITHUB_SHA)"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            # A rerun after a failed push must still refer to the published packages.
+            gh release download "$GITHUB_REF_NAME" -p SHA256SUMS -O - | cmp - SHA256SUMS
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes \
+              www-explorer.exe www-explorer-web.zip SHA256SUMS
+          fi
+          git -C publish push origin HEAD:refs/heads/pages

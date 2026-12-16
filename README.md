@@ -2,7 +2,9 @@
 
 www-explorer 是一个离线优先的本地文件浏览器，用 Rust 和 WebAssembly 构建。界面沿用 Linux 镜像站的单栏目录，键盘操作借鉴 Yazi。你可以在同一个目录里找书、读文档、打开 KeePass 密码库。
 
-**首版预览。** 可从源码构建。请先用副本验证自己的密码库，保留独立备份。手机真机和线上发布仍待验证。
+**首版预览**　[打开网页版](https://explorer.coh1e.com/) · [下载 Windows 便携版和自托管包](https://github.com/Coh1e/www-explorer/releases/latest)
+
+请先用副本验证自己的密码库，保留独立备份。Android、iPhone 和 iPad 仍待真机验证。
 
 ## 浏览本地目录
 
@@ -37,7 +39,7 @@ Personal.kdbx              2026-12-12        128 KiB
 
 | 形式 | 首次使用 | 更新 |
 | --- | --- | --- |
-| 官网与 PWA | 发布后访问 `https://explorer.coh1e.com`，显示「离线就绪」后可断网使用 | 后台下载，关闭所有旧版窗口后下次启动生效 |
+| 官网与 PWA | 访问 [explorer.coh1e.com](https://explorer.coh1e.com/)，显示「离线就绪」后可断网使用 | 后台下载，关闭所有旧版窗口后下次启动生效 |
 | Windows 便携版 | 双击 `www-explorer.exe`，首次启动即可离线使用 | 手动替换 EXE |
 | 自托管版 | 将 `www-explorer-web.zip` 解压到 HTTPS 静态站点 | 手动重新部署 |
 
@@ -61,7 +63,16 @@ cargo run --locked -p www-explorer -- --serve 8787
 
 在 Windows 上运行 `cargo run --locked -p xtask -- release`，即可在 `target/release/` 得到 EXE、ZIP 和 `SHA256SUMS`。各版本使用同一份站点资源，页脚的 Source 可离线获取对应源码。
 
-推送分支和提交 PR 会运行[持续集成](.github/workflows/release.yml)。正式发布需先创建 Cloudflare Pages 的 `www-explorer` 直接上传项目，设置生产分支 `main`、自定义域名及 GitHub Secrets `CLOUDFLARE_ACCOUNT_ID`、`CLOUDFLARE_API_TOKEN`。推送版本标签（如 `v0.1.0`）触发 Pages 部署和 GitHub Release。
+推送源码和提交 PR 会运行[持续集成](.github/workflows/release.yml)。推送版本标签（如 `v0.1.0`）后，GitHub Actions 测试并发布三个文件到 GitHub Releases，再把版本号和网站 ZIP 的 SHA-256 写入独立的 `pages` 分支。
+
+Cloudflare Pages 通过 GitHub 集成只部署 `pages`，关闭预览部署，输出目录为 `dist`。构建命令下载对应版本并校验 ZIP。仓库无需保存 Cloudflare 令牌。
+
+```sh
+read -r tag hash < release.txt &&
+  curl -fsSL --retry 4 --retry-all-errors "https://github.com/Coh1e/www-explorer/releases/download/$tag/www-explorer-web.zip" -o site.zip &&
+  echo "$hash  site.zip" | sha256sum --check --strict &&
+  unzip -qo site.zip -d dist
+```
 
 ## 验证
 
