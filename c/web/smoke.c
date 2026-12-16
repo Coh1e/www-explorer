@@ -1,0 +1,137 @@
+#include "app.h"
+#include "store.h"
+#include <emscripten.h>
+#include <stdio.h>
+#include <string.h>
+
+static const char *files[] = {"comic.cbz","page.jbig2","picture.j2k","picture.jp2",
+    "picture.jpeg","picture.png","search-demo.pdf","search-demo.TXT","search-story.epub",
+    "search-story.fb2","vector.svg"};
+static unsigned next, opened;
+static Js transfer, test_root, stream, comic;
+static int phase;
+
+static void load(void);
+static void bytes(Js result, bool failed, void *arg)
+{
+    (void)arg;
+    if (failed) { message("Fixture read error"); return; }
+    Js parts = create("Array");
+    call(parts, "push", result);
+    Js file = create("File", parts, str(files[next++]));
+    if (next == 1) comic = keep(file);
+    call(get(transfer, "items"), "add", file);
+    load();
+}
+static void response(Js result, bool failed, void *arg)
+{
+    (void)arg;
+    if (failed || !truth(get(result,"ok"))) { message("Fixture fetch error"); return; }
+    then(call(result, "arrayBuffer"), bytes, NULL);
+}
+static void load(void)
+{
+    if (next == sizeof files/sizeof *files) {
+        Js input = call(global("document"), "querySelector", str("input[type=file]"));
+        set(input, "files", get(transfer,"files"));
+        call(input, "dispatchEvent", create("Event", str("change")));
+        drop(transfer);
+        return;
+    }
+    char url[128];
+    snprintf(url, sizeof url, "./samples/%s.bin", files[next]);
+    then(call(global("window"), "fetch", str(url)), response, NULL);
+}
+void smoke_start(void)
+{
+    transfer = keep(create("DataTransfer"));
+    load();
+}
+void smoke_list(size_t count)
+{
+    if (phase) {
+        if (count != 1) { message("Private directory visible"); return; }
+        if (phase == 2 && (item_at(0)->page != 1 || item_at(0)->mark_count != 1 ||
+                           item_at(0)->marks[0] != 1)) {
+            message("Wrong restored state"); return;
+        }
+        open_item(0);
+        return;
+    }
+    if (count != sizeof files/sizeof *files) { message("Wrong file count"); return; }
+    open_item(0);
+}
+static void populate(Js value, bool failed, void *arg)
+{
+    if (failed) { message("Temporary storage error"); return; }
+    switch ((intptr_t)arg) {
+    case 0: {
+        test_root = keep(value);
+        Js options = object();
+        set(options, "create", YES);
+        then(call(value, "getFileHandle", str("comic.cbz"), options), populate, (void *)1);
+        break;
+    }
+    case 1: then(call(value, "createWritable"), populate, (void *)2); break;
+    case 2:
+        stream = keep(value);
+        then(call(stream, "write", comic), populate, (void *)3);
+        break;
+    case 3: then(call(stream, "close"), populate, (void *)4); break;
+    case 4:
+        drop(stream); drop(comic);
+        phase = 1;
+        choose_directory(test_root);
+        break;
+    }
+}
+static void reload(void *arg)
+{
+    (void)arg;
+    if (state_pending()) { emscripten_async_call(reload, NULL, 20); return; }
+    size_t mark = scope();
+    reader_key("Escape");
+    phase = 2;
+    choose_directory(test_root);
+    unwind(mark);
+}
+static void advance(void *arg)
+{
+    (void)arg;
+    size_t mark = scope();
+    reader_key("Escape");
+    if (++opened == next)
+        then(call(get(global("navigator"), "storage"), "getDirectory"), populate, NULL);
+    else open_item(opened);
+    unwind(mark);
+}
+void smoke_page(const Item *item, int page, int pages)
+{
+    if (phase) {
+        if (phase == 1 && page == 0) { reader_key("j"); return; }
+        if (page != 1 || pages != 2) { message("Wrong page"); return; }
+        if (phase == 1) {
+            reader_key("b");
+            emscripten_async_call(reload, NULL, 20);
+        } else {
+            drop(test_root);
+            element(body(), "output", "READER PASS");
+        }
+        return;
+    }
+    Js canvas = call(global("document"), "querySelector", str("canvas"));
+    if (strcmp(item->row.path, files[opened]) || !truth(canvas) ||
+        number(get(canvas, "width")) < 1 || number(get(canvas, "height")) < 1) {
+        message("Wrong canvas or document");
+        return;
+    }
+    if (!opened && pages != 2) { message("Missing CBZ page"); return; }
+    if (!page && pages > 1) { reader_key("j"); return; }
+    if (strstr(item->row.path, "search-") &&
+        !strstr(string(get(main_area, "textContent")), "Explorer")) {
+        message("Missing text layer"); return;
+    }
+    reader_key("b");
+    if (item->mark_count != 1) { message("Missing bookmark"); return; }
+    emscripten_async_call(advance, NULL, 0);
+}
