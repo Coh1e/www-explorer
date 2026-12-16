@@ -62,12 +62,16 @@ try {
                     continue
                 }
                 $doc = Invoke-ExplorerDOM 1 'DOM.getDocument' @{depth=0}
-                $html = (Invoke-ExplorerDOM 2 'DOM.getOuterHTML' @{nodeId=$doc.root.nodeId}).outerHTML
+                if ($Probe) {
+                    $html = (Invoke-ExplorerDOM 2 'DOM.getOuterHTML' @{nodeId=$doc.root.nodeId}).outerHTML
+                } else {
+                    $html = (Invoke-ExplorerDOM 2 'Runtime.evaluate' @{expression='document.querySelector("output")?.textContent || ""';returnByValue=$true}).result.value
+                }
                 if ($Probe -and $html -and $html.Contains('showDirectoryPicker') -and !$html.Contains('DOM KEY PASS')) {
                     Invoke-ExplorerDOM 4 'Input.dispatchKeyEvent' @{type='keyDown';key='j';code='KeyJ'} | Out-Null
                     Invoke-ExplorerDOM 5 'Input.dispatchKeyEvent' @{type='keyUp';key='j';code='KeyJ'} | Out-Null
                 }
-                if ($html -and $html.Contains($Expected)) { break }
+                if ($html -and ($html.Contains($Expected) -or (!$Probe -and $html.Contains('FAILED')))) { break }
             } finally { $socket.Dispose(); $cancel.Dispose() }
         }
     } finally {

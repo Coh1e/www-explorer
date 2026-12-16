@@ -1,4 +1,5 @@
 #include "app.h"
+#include "vault_ui.h"
 #include "store.h"
 #include <emscripten.h>
 #include <stdio.h>
@@ -49,6 +50,10 @@ void smoke_start(void)
 }
 void smoke_list(size_t count)
 {
+    if (phase==3) {
+        if (count==2) open_item(vault_path(item_at(0)->row.path)?0:1);
+        return;
+    }
     if (phase) {
         if (count != 1) { message("Private directory visible"); return; }
         if (phase == 2 && (item_at(0)->page != 1 || item_at(0)->mark_count != 1 ||
@@ -114,8 +119,9 @@ void smoke_page(const Item *item, int page, int pages)
             reader_key("b");
             emscripten_async_call(reload, NULL, 20);
         } else {
+            phase=3;
+            smoke_vault(test_root);
             drop(test_root);
-            element(body(), "output", "READER PASS");
         }
         return;
     }

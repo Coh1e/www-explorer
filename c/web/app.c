@@ -1,4 +1,5 @@
 #include "app.h"
+#include "vault_ui.h"
 #include "store.h"
 #include "worker.h"
 #include <emscripten.h>
@@ -68,6 +69,7 @@ Js button(Js parent, const char *label, Handler action, int id)
 static void reset(void)
 {
     ++session;
+    vault_lock();
     close_reader();
     state_close();
     if (worker) { call(worker, "terminate"); drop(worker); worker = 0; }
@@ -315,7 +317,8 @@ static void loaded(Js result, bool failed, void *context)
     size_t i = (size_t)number(get(handles, "opening"));
     if (i >= count) return;
     message("");
-    read_item(i, result);
+    if (vault_path(items[i].row.path)) unlock_screen(i, result, root);
+    else read_item(i, result);
 }
 
 static void got_file(Js result, bool failed, void *context)
@@ -342,7 +345,8 @@ void open_item(size_t index)
             if (!strcmp(items[visible[i]].row.path, preferred)) { selected = i; break; }
         reveal();
         state_position(dir_path(), total ? items[visible[selected]].row.path : "", order, direction);
-    } else if (reader_format(it->row.path)) {
+    } else if (reader_format(it->row.path) || vault_path(it->row.path)) {
+        if (vault_path(it->row.path) && vault_resume(index)) return;
         busy = true;
         message("正在打开…");
         set(handles, "opening", num(index));
@@ -358,7 +362,7 @@ static void list_done(void)
 {
     loading = false;
     drop(cached); cached = 0;
-    if (mode != READING) {
+    if (mode == LIST || mode == HOME) {
         if (!navigated && root) {
             size_t dir = lookup(state_directory());
             if (dir != ROOT && items[dir].row.folder) directory = dir;
@@ -570,6 +574,7 @@ static bool key_action(const char *key)
     static bool g;
     Js active = get(global("document"), "activeElement");
     const char *tag = string(get(active, "tagName"));
+    if (mode == VAULT) return vault_key(key, !strcmp(tag,"INPUT") || !strcmp(tag,"TEXTAREA") || !strcmp(tag,"SELECT"));
     if (!strcmp(tag, "INPUT") || !strcmp(tag, "TEXTAREA")) {
         if (!strcmp(key, "Escape")) { if (mode == LIST) up(0,0); else reader_key(key); }
         else if (!strcmp(key, "Enter") && !strcmp(tag, "INPUT")) call(active, "blur");
@@ -631,6 +636,7 @@ int main(void)
         *(i ? &folder_input : &file_input) = keep(input);
     }
     emscripten_set_keydown_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, NULL, false, keydown);
+    vault_watch();
     home(0,0);
 #ifdef SMOKE
     smoke_start();

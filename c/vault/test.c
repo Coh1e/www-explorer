@@ -47,6 +47,14 @@ static void test_edits(Vault **v)
     assert(vault_find(*v,id)->parent==vault_find(*v,destination));
     apply(v,(Change){.action=MOVE_ENTRY,.id=id,.destination=group});
     apply(v,(Change){.action=ADD_ENTRY,.id=destination,.fields={"temp","user","generated","",""}});
+    Vault *blank=NULL;
+    Change empty={.action=ADD_ENTRY,.id=destination,.fields={"empty","","","",""}};
+    assert(!vault_draft(*v,&empty,&blank));
+    Bytes encoded={0};
+    assert(!vault_prepare(blank,&encoded));
+    assert(!vault_finish(blank,encoded.data,encoded.len));
+    bytes_free(&encoded);
+    vault_close(blank);
     char temp[25];
     strcpy(temp,value(child(vault_find(*v,destination),"Entry"),"UUID"));
     apply(v,(Change){.action=DELETE_ENTRY,.id=temp});

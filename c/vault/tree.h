@@ -28,6 +28,7 @@ static inline void discard(xmlNode *node)
 static inline int replace(xmlNode *node,const char *s)
 {
     if (!node || !s || !xmlCheckUTF8(X(s))) return V_FORMAT;
+    if (!*s) return xmlNodeSetContent(node,NULL) ? V_MEMORY:V_OK;
     // Setting element content parses entity references. Attach literal text.
     xmlNode *literal=xmlNewDocText(node->doc,X(s));
     if (!literal) return V_MEMORY;

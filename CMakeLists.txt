@@ -59,7 +59,7 @@ if(EMSCRIPTEN)
         COMMAND "${sitegen}"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_SOURCE_DIR}/LICENSE" .
         DEPENDS "${sitegen}" WORKING_DIRECTORY "${SITE_DIR}" VERBATIM)
-    add_executable(app c/web/dom.c c/web/app.c c/web/book.c c/web/store.c c/web/state.c
+    add_executable(app c/web/vault_ui.c c/web/vault_io.c c/web/dom.c c/web/app.c c/web/book.c c/web/store.c c/web/state.c
         c/web/worker.c c/reader.c)
     set_target_properties(app PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${SITE_DIR}" SUFFIX ".js")
     target_compile_definitions(app PRIVATE _POSIX_C_SOURCE=200809L EXPLORER_VERSION="${PROJECT_VERSION}")
@@ -70,14 +70,17 @@ if(EMSCRIPTEN)
     target_link_options(app PRIVATE -Oz -flto -fwasm-exceptions -sSUPPORT_LONGJMP=wasm
         -sDYNAMIC_EXECUTION=0 -sENVIRONMENT=web,worker -sFILESYSTEM=0 -sALLOW_MEMORY_GROWTH
         -sEXPORTED_RUNTIME_METHODS=HEAPU8 -lembind)
-    target_link_libraries(app PRIVATE catalog "${lib}/libmupdf.a" "${lib}/libmupdf-third.a")
+    target_link_libraries(app PRIVATE vault catalog "${lib}/libmupdf.a" "${lib}/libmupdf-third.a")
     add_dependencies(app web_assets)
     if(EXPLORER_SMOKE)
-        target_sources(app PRIVATE c/web/smoke.c)
+        target_sources(app PRIVATE c/web/smoke.c c/web/vault_smoke.c)
         target_compile_definitions(app PRIVATE SMOKE)
         find_program(PYTHON python3 NO_CMAKE_FIND_ROOT_PATH REQUIRED)
         add_custom_target(samples
             COMMAND "${PYTHON}" c/samples.py
+            COMMAND "${PYTHON}" c/vault/fixtures.py
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${SITE_DIR}/samples"
+            COMMAND "${CMAKE_COMMAND}" -E copy target/vault-fixtures/argon2id.kdbx "${SITE_DIR}/samples/vault.bin"
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" VERBATIM)
         foreach(sample comic.cbz page.jbig2 picture.j2k picture.jp2 picture.jpeg picture.png
                 search-demo.pdf search-demo.TXT search-story.epub search-story.fb2 vector.svg)

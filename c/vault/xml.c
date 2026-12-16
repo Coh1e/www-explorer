@@ -45,6 +45,7 @@ static int protect_value(xmlNode *node,Protection *stream,bool encode)
     int rc;
     CHECK(!node->children || (!node->children->next && node->children->type==XML_TEXT_NODE),V_UNSUPPORTED);
     const char *s=text(node);
+    if (!*s) return V_OK;
     if (encode) {
         TRY(append(&bytes,s,strlen(s)));
         mask(stream,bytes.data,bytes.len);

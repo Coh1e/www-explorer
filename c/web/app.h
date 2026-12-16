@@ -14,7 +14,7 @@ typedef struct {
     int mark_count;
 } Item;
 
-enum Mode { HOME, LIST, READING };
+enum Mode { HOME, LIST, READING, VAULT };
 extern enum Mode mode;
 extern Js main_area, notice;
 extern int session;
