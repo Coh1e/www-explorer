@@ -1,164 +1,122 @@
-// Emscripten 4.0.8 emval wire ABI. All browser glue is emitted by emcc.
-// A signature consists exclusively of emval handles in 8-byte wire slots.
 #include "dom.h"
-#include <emscripten.h>
 #include <stdlib.h>
 #include <string.h>
 
-extern void _embind_register_emval(const void *);
-extern void _embind_register_std_string(const void *, const char *);
-extern void _embind_register_float(const void *, const char *, int);
-extern Js _emval_new_object(void);
-extern Js _emval_new_u8string(const char *);
-extern Js _emval_take_value(const void *, const void *);
-extern Js _emval_get_global(const char *);
-extern Js _emval_get_module_property(const char *);
-extern Js _emval_get_property(Js, Js);
-extern void _emval_set_property(Js, Js, Js);
-extern void _emval_incref(Js);
-extern void _emval_decref(Js);
-extern bool _emval_not(Js);
-extern double _emval_as(Js, const void *, Js *);
-extern void _emval_run_destructors(Js);
-extern int _emval_get_method_caller(unsigned, const void **, int);
-extern double _emval_call(int, Js, Js *, const void *);
-extern double _emval_call_method(int, Js, const char *, Js *, const void *);
-
-static char handle_type, number_type, string_type;
-static int signatures[2][9];
-typedef struct { Js value; bool destructor; } Ref;
-static Ref *refs;
-static size_t used, capacity;
-static Js events;
-
-static Js track(Js value, bool destructor)
+// Fixed application roots, held by the browser GC. No object IDs or refcounts.
+static Js resources[0];
+void dom_init(void)
 {
-    if (!value) return value;
-    if (used == capacity) {
-        capacity = capacity ? 2*capacity : 512;
-        Ref *next = realloc(refs, capacity*sizeof *refs);
-        if (!next) abort();
-        refs = next;
-    }
-    refs[used++] = (Ref){value, destructor};
-    return value;
+    if (__builtin_wasm_table_grow(resources,NIL,RESOURCE_COUNT)<0) abort();
 }
+Js resource(enum Resource slot) { return __builtin_wasm_table_get(resources,slot); }
+void retain(enum Resource slot,Js value) { __builtin_wasm_table_set(resources,slot,value); }
+EM_JS(bool,present,(Js value),{ return value != null; })
 
+// UTF-8 copies are the only temporaries owned by C. Erase form contents
+// before returning their storage, including on nested event dispatch.
+static char **strings;
+static size_t used,capacity;
 size_t scope(void) { return used; }
 void unwind(size_t mark)
 {
-    while (used > mark) {
-        Ref r = refs[--used];
-        if (r.destructor) _emval_run_destructors(r.value);
-        else drop(r.value);
+    while (used>mark) {
+        char *s=strings[--used];
+        for (volatile char *p=s;*p;p++) *p=0;
+        free(s);
     }
 }
-Js keep(Js v) { if (v > NO) _emval_incref(v); return v; }
-void drop(Js v) { if (v > NO) _emval_decref(v); }
-
-Js global(const char *key) { return track(_emval_get_global(key), false); }
-Js module(const char *key) { return track(_emval_get_module_property(key), false); }
-Js str(const char *s) { return track(_emval_new_u8string(s), false); }
-Js num(double n) { return track(_emval_take_value(&number_type, &n), false); }
-Js object(void) { return track(_emval_new_object(), false); }
-Js get(Js obj, const char *key) { return track(_emval_get_property(obj, str(key)), false); }
-void set(Js obj, const char *key, Js val) { _emval_set_property(obj, str(key), val); }
-bool truth(Js v) { return v && !_emval_not(v); }
-
-static double convert(Js v, const void *type)
+EM_JS(char *,utf8_copy,(Js value),{ return stringToNewUTF8(value); })
+const char *string(Js value)
 {
-    Js d = 0;
-    double result = _emval_as(v, type, &d);
-    track(d, true);
-    return result;
-}
-double number(Js v) { return convert(v, &number_type); }
-const char *string(Js v)
-{
-    if (v <= NIL) return "";
-    uintptr_t base = (uintptr_t)convert(v, &string_type);
-    return (const char *)(base + sizeof(size_t));
-}
-
-Js invoke(Js obj, const char *key, bool construct, const Js *args, size_t count)
-{
-    uint64_t wire[8];
-    if (count > 8) abort();
-    int *sig = &signatures[construct][count];
-    if (!*sig) {
-        const void *types[9];
-        for (size_t i = 0; i <= count; ++i) types[i] = &handle_type;
-        *sig = _emval_get_method_caller(count+1, types, construct);
+    if (!present(value)) return "";
+    if (used==capacity) {
+        capacity=capacity ? capacity*2:32;
+        char **next=realloc(strings,capacity*sizeof *strings);
+        if (!next) abort();
+        strings=next;
     }
-    for (size_t i = 0; i < count; ++i) wire[i] = keep(args[i]);
-    Js d = 0;
-    double result = key ? _emval_call_method(*sig, obj, key, &d, wire)
-                        : _emval_call(*sig, obj, &d, wire);
-    track(d, true);
-    return track((Js)result, false);
+    char *s=utf8_copy(value);
+    if (!s) abort();
+    strings[used++]=s;
+    return s;
 }
 
-void dom_init(void)
+EMSCRIPTEN_KEEPALIVE void dispatch(Handler fn,int id,Js event)
 {
-    _embind_register_emval(&handle_type);
-    _embind_register_float(&number_type, "double", 8);
-    _embind_register_std_string(&string_type, "std::string");
-    events = keep(create("Map"));
-}
-
-Js body(void) { return get(global("document"), "body"); }
-Js element(Js parent, const char *tag, const char *text)
-{
-    Js el = call(global("document"), "createElement", str(tag));
-    if (text) set(el, "textContent", str(text));
-    if (parent) call(parent, "appendChild", el);
-    return el;
-}
-void style(Js node, const char *property, const char *value)
-{
-    set(get(node, "style"), property, str(value));
-}
-void attr(Js node, const char *property, const char *value)
-{
-    call(node, "setAttribute", str(property), str(value));
-}
-
-// Browser listeners cannot pass objects through a numeric WASM export. Store
-// the event first, then dispatch synchronously. Nested calls own their handles.
-EMSCRIPTEN_KEEPALIVE void dispatch(Handler fn, int id)
-{
-    size_t mark = scope();
-    Js event = call(events, "get", num(0));
-    call(events, "delete", num(0));
-    fn(event, id);
+    size_t mark=scope();
+    fn(event,id);
     unwind(mark);
 }
-void listen(Js target, const char *event, Handler fn, int id)
-{
-    Js capture = call(get(events, "set"), "bind", events, num(0));
-    Js dispatch_fn = call(module("_dispatch"), "bind", NIL, num((uintptr_t)fn), num(id));
-    call(target, "addEventListener", str(event), capture);
-    call(target, "addEventListener", str(event), dispatch_fn);
-}
+EM_JS(void,on_event,(Js target,const char *name,Handler fn,int id),{
+    target.addEventListener(UTF8ToString(name), event => _dispatch(fn,id,event));
+})
 
-typedef struct { Callback done; void *context; Js box; } Pending;
-EMSCRIPTEN_KEEPALIVE void settled(Pending *p)
+EMSCRIPTEN_KEEPALIVE void settled(Callback done,void *context,Js result,int failed)
 {
-    size_t mark = scope();
-    bool failed = truth(call(p->box, "has", YES));
-    Js value = call(p->box, "get", failed ? YES : NO);
-    drop(p->box);
-    p->done(value, failed, p->context);
-    free(p);
+    size_t mark=scope();
+    done(result,failed!=0,context);
     unwind(mark);
 }
-void then(Js promise, Callback done, void *context)
-{
-    Pending *p = malloc(sizeof *p);
-    if (!p) { done(UNDEFINED, true, context); return; }
-    Js box = create("Map");
-    *p = (Pending){done, context, keep(box)};
-    Js put = get(box, "set");
-    Js next = call(promise, "then", call(put, "bind", box, NO), call(put, "bind", box, YES));
-    call(next, "then", call(module("_settled"), "bind", NIL, num((uintptr_t)p)));
-}
+EM_JS(void,then,(Js promise,Callback done,void *context),{
+    Promise.resolve(promise).then(
+        value => _settled(done,context,value,0),
+        error => _settled(done,context,error,1));
+})
+
+EM_JS(Js,document_node,(void),{ return globalThis.document; })
+EM_JS(Js,body,(void),{ return document.body; })
+EM_JS(Js,element,(Js parent,const char *tag,const char *text),{
+    const node=document.createElement(UTF8ToString(tag));
+    if (text) node.textContent=UTF8ToString(text);
+    if (parent) parent.appendChild(node);
+    return node;
+})
+EM_JS(void,style,(Js node,const char *property,const char *value),{
+    node.style[UTF8ToString(property)]=UTF8ToString(value);
+})
+EM_JS(void,attr,(Js node,const char *property,const char *value),{
+    node.setAttribute(UTF8ToString(property),UTF8ToString(value));
+})
+EM_JS(void,set_text,(Js node,const char *text),{ node.textContent=UTF8ToString(text); })
+EM_JS(void,set_value_text,(Js node,const char *text),{ node.value=UTF8ToString(text); })
+EM_JS(Js,input_value,(Js node),{ return node.value; })
+EM_JS(Js,event_target,(Js event),{ return event.target; })
+EM_JS(Js,query_node,(Js node,const char *selector),{ return node.querySelector(UTF8ToString(selector)); })
+EM_JS(void,focus_node,(Js node),{ node.focus(); })
+EM_JS(void,click_node,(Js node),{ node.click(); })
+
+// The async boundary also converts synchronous browser exceptions into
+// rejections. No C strings or views into growing WASM memory survive an await.
+EM_JS(Js,child_handle,(Js dir,const char *name,bool folder,bool create),{
+    try {
+        const path=UTF8ToString(name);
+        return folder ? dir.getDirectoryHandle(path,{create:!!create}) : dir.getFileHandle(path,{create:!!create});
+    } catch(e) { return Promise.reject(e); }
+})
+EM_JS(Js,get_file,(Js handle),{ try { return handle.getFile(); } catch(e) { return Promise.reject(e); } })
+EM_JS(Js,array_buffer,(Js file),{ try { return file.arrayBuffer(); } catch(e) { return Promise.reject(e); } })
+EM_JS(Js,exclusive,(Js file),{ try { return file.createWritable({mode:"exclusive"}); } catch(e) { return Promise.reject(e); } })
+EM_JS(Js,write_data,(Js stream,Js data),{ try { return stream.write(data); } catch(e) { return Promise.reject(e); } })
+EM_JS(Js,close_stream,(Js stream),{ try { return stream.close(); } catch(e) { return Promise.reject(e); } })
+EM_JS(Js,abort_stream,(Js stream),{ try { return stream.abort(); } catch(e) { return Promise.reject(e); } })
+EM_JS(Js,directory_entries,(Js dir),{ try { return dir.values(); } catch(e) { return {next:()=>Promise.reject(e)}; } })
+EM_JS(Js,next_entry,(Js iterator),{ try { return iterator.next(); } catch(e) { return Promise.reject(e); } })
+EM_JS(Js,file_name,(Js file),{ return file.name; })
+EM_JS(double,file_size,(Js file),{ return file.size; })
+EM_JS(double,modified,(Js file),{ return file.lastModified; })
+EM_JS(double,byte_length,(Js buffer),{ return buffer.byteLength; })
+EM_JS(void,copy_bytes,(void *dst,Js buffer),{ HEAPU8.set(new Uint8Array(buffer),dst); })
+EM_JS(Js,snapshot_bytes,(const void *data,size_t length),{ return HEAPU8.slice(data,data+length); })
+
+EM_JS(Js,worker_packet,(int kind),{ return {kind:kind}; })
+EM_JS(Js,packet_data,(Js event),{ return event.data; })
+EM_JS(int,packet_kind,(Js packet),{ return packet.kind; })
+EM_JS(Js,packet_path,(Js packet),{ return packet.path; })
+EM_JS(Js,packet_items,(Js packet),{ return packet.items; })
+EM_JS(Js,packet_root,(Js packet),{ return packet.root; })
+EM_JS(Js,packet_title,(Js packet),{ return packet.title; })
+EM_JS(Js,packet_author,(Js packet),{ return packet.author; })
+EM_JS(Js,row_handle,(Js row),{ return row.handle; })
+EM_JS(bool,row_folder,(Js row),{ return !!row.folder; })
+EM_JS(int,list_length,(Js list),{ return list.length; })
+EM_JS(Js,list_item,(Js list,int index),{ return list[index]; })

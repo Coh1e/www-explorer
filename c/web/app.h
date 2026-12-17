@@ -6,7 +6,6 @@
 
 typedef struct {
     FileRow row;
-    Js handle;
     char *title, *author;
     int page;
     float zoom;
@@ -16,7 +15,8 @@ typedef struct {
 
 enum Mode { HOME, LIST, READING, VAULT, PREVIEW };
 extern enum Mode mode;
-extern Js main_area, notice;
+#define main_area resource(MAIN)
+#define notice resource(NOTICE)
 extern int session;
 
 Js bar(Js parent);
@@ -29,10 +29,15 @@ void open_item(size_t index);
 void close_reader(void);
 Item *item_at(size_t index);
 void read_item(size_t index, Js bytes, bool preview);
+void reader_touch_init(void);
+double client_width(Js node);
+void scroll_to(Js node,double top);
 void reader_key(const char *key);
 void choose_directory(Js handle);
 void choose_files(Js files);
 #ifdef SMOKE
+Js fetch_sample(const char *url);
+Js test_text(Js node);
 void smoke_start(void);
 void smoke_checkpoint(void);
 void smoke_progress(size_t count);

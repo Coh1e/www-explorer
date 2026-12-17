@@ -49,7 +49,7 @@ Windows 便携版优先使用已安装的 Chrome，其次使用 Edge。每次启
 
 ## 从源码构建
 
-C 版使用 CMake 3.24+、C17、Emscripten 4.0.8、Node.js 24 和 Workbox。原 Rust 实现保存在 [codex/rust 分支](https://github.com/Coh1e/www-explorer/tree/codex/rust)。应用在 C 中创建原生 DOM、管理样式和处理交互。浏览器胶水由 Emscripten 生成。第三方库保留上游实现。
+C 版使用 CMake 3.24+、C17、Emscripten 4.0.8、Node.js 24 和 Workbox。原 Rust 实现保存在 [codex/rust 分支](https://github.com/Coh1e/www-explorer/tree/codex/rust)。应用在 C 中创建原生 DOM、管理样式和处理交互。浏览器交互优先使用 Emscripten 公开 C API，缺失的接口通过 EM_JS 调用。构建依赖 Clang 的 WebAssembly 引用类型支持。第三方库保留上游实现。
 
 在 Linux 或 WSL 中准备 Git、GCC、Make、CMake、Python 3、curl 和已激活的 Emscripten 4.0.8。SDK 的安装命令见[构建工作流](.github/workflows/release.yml)。请在同一系统中安装 npm 依赖和构建站点。
 

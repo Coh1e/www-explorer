@@ -337,7 +337,7 @@ Notes       Personal account
 
 两轮遍历的 JS 堆采样起止值分别为 1603486 → 6181276 和 6187754 → 12649512 字节。最大采样值为 25619861 字节。未强制垃圾回收，不能据此认定存在或排除泄漏。遍历只读取文件名并及时释放句柄，不包括 SQLite 或 MuPDF。
 
-当前不把 C2Wasm 作为主线程和 Worker 的统一依赖。它依赖窗口对象，且上游已归档。键盘等已有官方接口的功能使用 Emscripten C API。缺失的 DOM 和 File System Access 调用暂用 [Emval 适配层](c/web/dom.c)，由 Emscripten 提供胶水。该层依赖非公开 ABI，升级工具链前需重跑验证。保留探针用于比较，正式站点不打包探针。
+当前不把 C2Wasm 作为主线程和 Worker 的统一依赖。它依赖窗口对象，且上游已归档。键盘、触摸、页面可见性等事件使用 Emscripten 公开 C API。DOM 操作、File System Access 和 Worker 消息通过专用 EM_JS 函数调用。对象以 WebAssembly externref 传递，需要跨回调保留的引用放在[固定用途的表槽](c/web/dom.h)中。升级工具链时需验证 Clang 引用类型及回调兼容性。保留探针用于比较，正式站点不打包探针。
 
 复现时先按 CMake 测试配置生成 sitegen，然后在已激活 Emscripten 的 Linux 环境运行 [构建脚本](c/probes/build.sh)，回到 Windows 仓库根目录执行以下命令。
 

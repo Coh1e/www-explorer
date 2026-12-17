@@ -10,48 +10,62 @@ static const char *files[] = {"comic.cbz","page.jbig2","picture.j2k","picture.jp
     "picture.jpeg","picture.png","search-demo.pdf","search-demo.TXT","search-story.epub",
     "search-story.fb2","vector.svg"};
 static unsigned next, opened;
-static Js transfer, test_root, stream, comic;
+#include <emscripten/heap.h>
+EM_JS(Js,fetch_sample,(const char *url),{ return fetch(UTF8ToString(url)); })
+EM_JS(bool,response_ok,(Js response),{ return response.ok; })
+EM_JS(Js,test_text,(Js node),{ return node.textContent; })
+EM_JS(Js,sample_list,(void),{ return new DataTransfer(); })
+EM_JS(Js,add_sample,(Js list,Js bytes,const char *name),{
+    const file=new File([bytes],UTF8ToString(name));
+    list.items.add(file);
+    return file;
+})
+EM_JS(void,select_samples,(Js list),{
+    const input=document.querySelector("input[type=file]");
+    input.files=list.files;
+    input.dispatchEvent(new Event("change"));
+})
+EM_JS(bool,canvas_size_ok,(Js canvas),{return canvas.width>0 && canvas.height>0;})
+EM_JS(bool,large_test,(void),{return location.search==="?large";})
+EM_JS(Js,sample_directory,(void),{return navigator.storage.getDirectory();})
+EM_JS(Js,generate_files,(Js dir,int start,int count),{
+    return Promise.all(Array.from({length:count},(_,i)=>
+        dir.getFileHandle("item"+String(start+i).padStart(6,"0")+".bin",{create:true})));
+})
+EM_JS(void,press_search,(void),{document.dispatchEvent(new KeyboardEvent("keydown",{key:"/",bubbles:true}));})
+EM_JS(void,input_changed,(Js node),{node.dispatchEvent(new Event("input"));})
 static int phase;
 static bool resumed,large,started,read_during_scan;
 static unsigned generated;
-static Js bulk;
+
 static double began;
 static void generate(Js result,bool failed,void *arg)
 {
     (void)arg;
     if (failed) { element(body(),"output","LARGE SETUP FAILED"); return; }
-    if (!bulk) bulk=keep(result);
+    if (!present(resource(BULK))) retain(BULK,result);
     if (generated==100000) {
-        drop(bulk);
+        retain(BULK,NIL);
         phase=4;
         began=emscripten_get_now();
-        choose_directory(test_root);
+        choose_directory(resource(TEST_ROOT));
         return;
     }
-    Js calls=create("Array"),opts=object();
-    set(opts,"create",YES);
-    for (unsigned i=0;i<200;i++) {
-        size_t mark=scope();
-        char filename[32]; snprintf(filename,sizeof filename,"item%06u.bin",generated++);
-        call(calls,"push",call(bulk,"getFileHandle",str(filename),opts));
-        unwind(mark);
-    }
-    then(call(global("Promise"),"all",calls),generate,NULL);
+    Js pending=generate_files(resource(BULK),generated,200);
+    generated+=200;
+    then(pending,generate,NULL);
 }
 static void find_comic(void *unused)
 {
     (void)unused;
     size_t mark=scope();
-    Js doc=global("document");
-    Js options=object();
-    set(options,"key",str("/")); set(options,"bubbles",YES);
-    call(doc,"dispatchEvent",create("KeyboardEvent",str("keydown"),options));
-    Js input=call(main_area,"querySelector",str("input"));
-    if (truth(input)) {
-        set(input,"value",str("cmcz"));
-        call(input,"dispatchEvent",create("Event",str("input")));
-        Js row=call(main_area,"querySelector",str("button[title='comic.cbz']"));
-        if (truth(row)) call(row,"click");
+    press_search();
+    Js input=query_node(main_area,"input");
+    if (present(input)) {
+        set_value_text(input,"cmcz");
+        input_changed(input);
+        Js row=query_node(main_area,"button[title='comic.cbz']");
+        if (present(row)) click_node(row);
         else element(body(),"output","LARGE SEARCH FAILED");
     } else element(body(),"output","LARGE KEY FAILED");
     unwind(mark);
@@ -70,31 +84,26 @@ static void bytes(Js result, bool failed, void *arg)
 {
     (void)arg;
     if (failed) { message("Fixture read error"); return; }
-    Js parts = create("Array");
-    call(parts, "push", result);
-    Js file = create("File", parts, str(files[next++]));
-    if (next == 1) comic = keep(file);
-    call(get(transfer, "items"), "add", file);
+    Js file=add_sample(resource(TRANSFER),result,files[next++]);
+    if (next==1) retain(COMIC,file);
     load();
 }
 static void response(Js result, bool failed, void *arg)
 {
     (void)arg;
-    if (failed || !truth(get(result,"ok"))) { message("Fixture fetch error"); return; }
-    then(call(result, "arrayBuffer"), bytes, NULL);
+    if (failed || !response_ok(result)) { message("Fixture fetch error"); return; }
+    then(array_buffer(result), bytes, NULL);
 }
 static void load(void)
 {
     if (next == sizeof files/sizeof *files) {
-        Js input = call(global("document"), "querySelector", str("input[type=file]"));
-        set(input, "files", get(transfer,"files"));
-        call(input, "dispatchEvent", create("Event", str("change")));
-        drop(transfer);
+        select_samples(resource(TRANSFER));
+        retain(TRANSFER,NIL);
         return;
     }
     char url[128];
     snprintf(url, sizeof url, "./samples/%s.bin", files[next]);
-    then(call(global("window"), "fetch", str(url)), response, NULL);
+    then(fetch_sample(url), response, NULL);
 }
 void smoke_start(void)
 {
@@ -110,14 +119,14 @@ void smoke_start(void)
     if (font && n>0) br_sha256_update(&sha,font,n);
     br_sha256_out(&sha,hash);
     if (memcmp(hash,expected,32)) { element(body(),"output","FONT FAILED"); return; }
-    large=!strcmp(string(get(global("location"),"search")),"?large");
-    transfer = keep(create("DataTransfer"));
+    large=large_test();
+    retain(TRANSFER,sample_list());
     load();
 }
 void smoke_list(size_t count)
 {
     if (phase==4) {
-        printf("Large scan %zu %.0f ms, main WASM %.0f bytes\n",count,emscripten_get_now()-began,number(get(module("HEAPU8"),"byteLength")));
+        printf("Large scan %zu %.0f ms, main WASM %.0f bytes\n",count,emscripten_get_now()-began,(double)emscripten_get_heap_size());
         element(body(),"output",count==100002 && read_during_scan ? "LARGE PASS":"LARGE FAILED");
         return;
     }
@@ -142,27 +151,24 @@ static void populate(Js value, bool failed, void *arg)
     if (failed) { message("Temporary storage error"); return; }
     switch ((intptr_t)arg) {
     case 0: {
-        test_root = keep(value);
-        Js options = object();
-        set(options, "create", YES);
-        then(call(value, "getFileHandle", str("comic.cbz"), options), populate, (void *)1);
+        retain(TEST_ROOT,value);
+        then(child_handle(value,"comic.cbz",false,true),populate,(void *)1);
         break;
     }
-    case 1: then(call(value, "createWritable"), populate, (void *)2); break;
+    case 1: then(exclusive(value), populate, (void *)2); break;
     case 2:
-        stream = keep(value);
-        then(call(stream, "write", comic), populate, (void *)3);
+        retain(TEST_STREAM,value);
+        then(write_data(resource(TEST_STREAM),resource(COMIC)), populate, (void *)3);
         break;
-    case 3: then(call(stream, "close"), populate, (void *)4); break;
+    case 3: then(close_stream(resource(TEST_STREAM)), populate, (void *)4); break;
     case 4:
-        drop(stream); drop(comic);
+        retain(TEST_STREAM,NIL); retain(COMIC,NIL);
         if (large) {
-            Js opts=object(); set(opts,"create",YES);
-            then(call(test_root,"getDirectoryHandle",str("bulk"),opts),generate,NULL);
+            then(child_handle(resource(TEST_ROOT),"bulk",true,true),generate,NULL);
             return;
         }
         phase = 1;
-        choose_directory(test_root);
+        choose_directory(resource(TEST_ROOT));
         break;
     }
 }
@@ -173,7 +179,7 @@ static void reload(void *arg)
     size_t mark = scope();
     reader_key("Escape");
     phase = 2;
-    choose_directory(test_root);
+    choose_directory(resource(TEST_ROOT));
     unwind(mark);
 }
 static void advance(void *arg)
@@ -182,7 +188,7 @@ static void advance(void *arg)
     size_t mark = scope();
     reader_key("Escape");
     if (++opened == next)
-        then(call(get(global("navigator"), "storage"), "getDirectory"), populate, NULL);
+        then(sample_directory(), populate, NULL);
     else open_item(opened);
     unwind(mark);
 }
@@ -201,21 +207,21 @@ void smoke_page(const Item *item, int page, int pages)
             emscripten_async_call(reload, NULL, 20);
         } else {
             phase=3;
-            smoke_vault(test_root);
-            drop(test_root);
+            smoke_vault(resource(TEST_ROOT));
+            retain(TEST_ROOT,NIL);
         }
         return;
     }
-    Js canvas = call(global("document"), "querySelector", str("canvas"));
-    if (strcmp(item->row.path, files[opened]) || !truth(canvas) ||
-        number(get(canvas, "width")) < 1 || number(get(canvas, "height")) < 1) {
+    Js canvas = query_node(document_node(),"canvas");
+    if (strcmp(item->row.path, files[opened]) || !present(canvas) ||
+        !canvas_size_ok(canvas)) {
         message("Wrong canvas or document");
         return;
     }
     if (!opened && pages != 2) { message("Missing CBZ page"); return; }
     if (!page && pages > 1) { reader_key("j"); return; }
     if (strstr(item->row.path, "search-") &&
-        !strstr(string(get(main_area, "textContent")), "Explorer")) {
+        !strstr(string(test_text(main_area)), "Explorer")) {
         message("Missing text layer"); return;
     }
     reader_key("b");

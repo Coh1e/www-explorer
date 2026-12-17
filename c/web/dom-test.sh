@@ -4,5 +4,5 @@ out=target/dom-smoke
 mkdir -p "$out"
 (cd "$out"; ../cmake-smoke/sitegen)
 emcc -std=c17 -Wall -Wextra -Werror -O1 -sDYNAMIC_EXECUTION=0 -sENVIRONMENT=web \
-    -sEXPORTED_RUNTIME_METHODS=HEAPU8 -sALLOW_MEMORY_GROWTH -lembind \
+    -mreference-types -sEXPORTED_RUNTIME_METHODS=UTF8ToString,stringToNewUTF8 -sALLOW_MEMORY_GROWTH \
     c/web/dom.c c/web/dom_test.c -o "$out/app.js"

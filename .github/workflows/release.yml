@@ -37,6 +37,7 @@ jobs:
           source "$RUNNER_TEMP/tests/bin/activate"
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
           bash c/web/build.sh "$RUNNER_TEMP/mupdf" smoke
+          bash c/web/dom-test.sh
           bash c/web/build.sh "$RUNNER_TEMP/mupdf"
           cmake -S . -B target/native -DMUPDF_SOURCE="$RUNNER_TEMP/mupdf" -DCMAKE_BUILD_TYPE=Release
           cmake --build target/native --parallel 4
@@ -48,6 +49,7 @@ jobs:
           path: |
             target/c-site/
             target/c-smoke/
+            target/dom-smoke/
 
   build:
     needs: web
@@ -67,6 +69,7 @@ jobs:
           if (!(Test-Path $env:EXPLORER_BROWSER)) {
             $env:EXPLORER_BROWSER = Join-Path ${env:ProgramFiles(x86)} 'Microsoft/Edge/Application/msedge.exe'
           }
+          ./c/web/smoke.ps1 -Site target/dom-smoke
           ./c/web/smoke.ps1 -Site target/c-smoke -Expected 'VAULT PASS'
           ./c/web/smoke.ps1 -Site target/c-site -Offline
           ./c/launcher/release.ps1

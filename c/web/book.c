@@ -1,6 +1,7 @@
 #include "app.h"
 #include "store.h"
 #include <emscripten.h>
+#include <emscripten/html5.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -8,7 +9,16 @@
 
 static Reader reader;
 static size_t current;
-static Js sheet, panel, page_label, bookmark_button;
+EM_JS(Js,canvas_context,(Js canvas),{return canvas.getContext("2d");})
+EM_JS(void,draw_pixels,(Js ctx,const unsigned char *pixels,int w,int h),{
+    const image=ctx.createImageData(w,h);
+    image.data.set(HEAPU8.subarray(pixels,pixels+w*h*4));
+    ctx.putImageData(image,0,0);
+})
+EM_JS(void,canvas_font,(Js ctx,const char *font),{ctx.font=UTF8ToString(font);})
+EM_JS(double,text_width,(Js ctx,const char *text),{return ctx.measureText(UTF8ToString(text)).width;})
+EM_JS(void,keep_input,(Js parent,Js input),{parent.replaceChildren(input);})
+EM_JS(bool,has_children,(Js node),{return !!node.firstChild;})
 static double swipe_x, swipe_y, pinch, start_zoom;
 static unsigned search_id;
 static Item temporary;
@@ -20,8 +30,8 @@ void close_reader(void)
     ++search_id;
     reader_close(&reader);
     preview=false;
-    drop(sheet); drop(panel); drop(page_label); drop(bookmark_button);
-    sheet = panel = page_label = bookmark_button = 0;
+    retain(SHEET,NIL); retain(PANEL,NIL);
+    retain(PAGE_LABEL,NIL); retain(BOOKMARK_BUTTON,NIL);
 }
 
 static void back(Js e, int id)
@@ -42,7 +52,7 @@ static bool marked(void)
 static void update_mark(void)
 {
     if (preview) return;
-    set(bookmark_button, "textContent", str(marked() ? "★ 已收藏" : "☆ 书签"));
+    set_text(resource(BOOKMARK_BUTTON),marked() ? "★ 已收藏" : "☆ 书签");
 }
 
 static void mark_page(Js e, int id)
@@ -69,7 +79,7 @@ static void mark_page(Js e, int id)
 
 static void text_layer(Js layer, Js ctx, float scale)
 {
-    set(ctx, "font", str("16px sans-serif"));
+    canvas_font(ctx,"16px sans-serif");
     for (fz_stext_block *block = reader.text->first_block; block; block = block->next) {
         if (block->type != FZ_STEXT_BLOCK_TEXT) continue;
         for (fz_stext_line *line = block->u.t.first_line; line; line = line->next) {
@@ -84,7 +94,7 @@ static void text_layer(Js layer, Js ctx, float scale)
             *dst = 0;
             size_t mark = scope();
             Js span = element(layer, "span", buf);
-            double width = number(get(call(ctx, "measureText", str(buf)), "width"));
+            double width = text_width(ctx,buf);
             free(buf);
             fz_rect box = line->bbox;
             px(span, "left", box.x0*scale-reader.pixels->x);
@@ -113,7 +123,7 @@ static float fit(int index)
     }
     fz_always(ctx) { fz_drop_page(ctx, page); }
     fz_catch(ctx) { return 1; }
-    double available = number(get(main_area, "clientWidth"));
+    double available = client_width(main_area);
     return width > 0 ? fmin(available/width, 4) : 1;
 }
 
@@ -129,19 +139,17 @@ static void render(int index)
     update_mark();
     char info[80];
     snprintf(info, sizeof info, "%d / %d · %.0f%%", index+1, reader.pages, b->zoom*100);
-    set(page_label, "textContent", str(info));
-    clear(sheet);
+    set_text(resource(PAGE_LABEL),info);
+    clear(resource(SHEET));
     fz_pixmap *pix = reader.pixels;
-    Js layer = element(sheet, "div", NULL);
+    Js layer = element(resource(SHEET), "div", NULL);
     style(layer, "position", "relative"); style(layer, "margin", "0 auto");
     px(layer, "width", pix->w); px(layer, "height", pix->h);
     Js canvas = element(layer, "canvas", NULL);
-    set(canvas, "width", num(pix->w)); set(canvas, "height", num(pix->h));
+    attr(canvas,"id","page-canvas");
+    emscripten_set_canvas_element_size("#page-canvas",pix->w,pix->h);
     style(canvas, "display", "block"); style(canvas, "background", "white");
-    Js ctx = call(canvas, "getContext", str("2d"));
-    Js image = call(ctx, "createImageData", num(pix->w), num(pix->h));
-    Js data = get(image, "data");
-    uintptr_t start = (uintptr_t)pix->samples;
+    Js ctx=canvas_context(canvas);
     // MuPDF stores premultiplied alpha. Composite against paper before copying.
     for (int y = 0; y < pix->h; ++y) {
         unsigned char *sample = pix->samples + y*pix->stride;
@@ -150,16 +158,14 @@ static void render(int index)
             sample[0] += white; sample[1] += white; sample[2] += white; sample[3] = 255;
         }
     }
-    Js bytes = call(module("HEAPU8"), "subarray", num(start), num(start+pix->h*pix->stride));
-    call(data, "set", bytes);
-    call(ctx, "putImageData", image, num(0), num(0));
+    draw_pixels(ctx,pix->samples,pix->w,pix->h);
     Js overlay = element(layer, "div", NULL);
     style(overlay, "position", "absolute"); style(overlay, "inset", "0");
     style(overlay, "font", "16px/16px sans-serif");
     style(overlay, "color", "transparent"); style(overlay, "whiteSpace", "pre");
     style(overlay, "userSelect", "text");
     text_layer(overlay, ctx, scale);
-    set(sheet, "scrollTop", num(0));
+    scroll_to(resource(SHEET),0);
 #ifdef SMOKE
     smoke_page(b, index, reader.pages);
 #endif
@@ -167,7 +173,7 @@ static void render(int index)
 static void go(Js e, int index)
 {
     (void)e;
-    clear(panel);
+    clear(resource(PANEL));
     render(index);
 }
 static void step(Js e, int delta) { (void)e; render(book()->page+delta); }
@@ -180,13 +186,13 @@ static void zoom(Js e, int delta)
 static void marks(Js e, int id)
 {
     (void)e; (void)id;
-    clear(panel);
+    clear(resource(PANEL));
     Item *b = book();
-    if (!b->mark_count) element(panel, "span", "暂无书签");
+    if (!b->mark_count) element(resource(PANEL), "span", "暂无书签");
     for (int i = 0; i < b->mark_count; ++i) {
         char label[48];
         snprintf(label, sizeof label, "第 %u 页", b->marks[i]+1);
-        button(panel, label, go, b->marks[i]);
+        button(resource(PANEL), label, go, b->marks[i]);
     }
 }
 static void outline(Js parent, fz_outline *entry, int depth)
@@ -207,9 +213,9 @@ static void outline(Js parent, fz_outline *entry, int depth)
 static void toc(Js e, int id)
 {
     (void)e; (void)id;
-    clear(panel);
-    if (!reader.outline) { element(panel, "span", "文档没有目录"); return; }
-    fz_try(reader.ctx) { outline(element(panel, "div", NULL), reader.outline, 0); }
+    clear(resource(PANEL));
+    if (!reader.outline) { element(resource(PANEL), "span", "文档没有目录"); return; }
+    fz_try(reader.ctx) { outline(element(resource(PANEL), "div", NULL), reader.outline, 0); }
     fz_catch(reader.ctx) { message(fz_caught_message(reader.ctx)); }
 }
 
@@ -224,14 +230,14 @@ static void search_next(void *opaque)
         if (n > 0) {
             char label[48];
             snprintf(label, sizeof label, "第 %d 页", s->next+1);
-            button(panel, label, go, s->next);
+            button(resource(PANEL), label, go, s->next);
             ++s->found;
         }
         if (n < 0) message(reader.error);
         ++s->next;
         emscripten_async_call(search_next, s, 0);
     } else {
-        if (s->id == search_id && !s->found) element(panel, "span", "未找到");
+        if (s->id == search_id && !s->found) element(resource(PANEL), "span", "未找到");
         free(s);
     }
     unwind(mark);
@@ -240,10 +246,10 @@ static void find_input(Js event, int id)
 {
     (void)id;
     ++search_id;
-    Js input = get(event, "target");
-    const char *query = string(get(input, "value"));
-    call(panel, "replaceChildren", input);
-    call(input, "focus");
+    Js input = event_target(event);
+    const char *query = string(input_value(input));
+    keep_input(resource(PANEL),input);
+    focus_node(input);
     if (!*query) return;
     Search *s = calloc(1, sizeof *s+strlen(query)+1);
     if (!s) { message("内存不足"); return; }
@@ -255,55 +261,62 @@ static void find(Js e, int id)
 {
     (void)e; (void)id;
     ++search_id;
-    clear(panel);
-    Js input = element(panel, "input", NULL);
+    clear(resource(PANEL));
+    Js input = element(resource(PANEL), "input", NULL);
     attr(input, "placeholder", "搜索文档");
-    listen(input, "input", find_input, 0);
-    call(input, "focus");
+    on_event(input, "input", find_input, 0);
+    focus_node(input);
 }
 void reader_key(const char *key)
 {
     if (!strcmp(key, "Escape") || !strcmp(key, "h")) {
-        if (truth(get(panel, "firstChild"))) { ++search_id; clear(panel); }
-        else back(0,0);
-    } else if (!strcmp(key,"j") || !strcmp(key,"ArrowRight")) step(0,1);
-    else if (!strcmp(key,"k") || !strcmp(key,"ArrowLeft")) step(0,-1);
-    else if (!strcmp(key,"+")) zoom(0,1);
-    else if (!strcmp(key,"-")) zoom(0,-1);
-    else if (!strcmp(key,"b")) mark_page(0,0);
-    else if (!strcmp(key,"B")) marks(0,0);
-    else if (!strcmp(key,"t")) toc(0,0);
-    else if (!strcmp(key,"/")) find(0,0);
+        if (has_children(resource(PANEL))) { ++search_id; clear(resource(PANEL)); }
+        else back(NIL,0);
+    } else if (!strcmp(key,"j") || !strcmp(key,"ArrowRight")) step(NIL,1);
+    else if (!strcmp(key,"k") || !strcmp(key,"ArrowLeft")) step(NIL,-1);
+    else if (!strcmp(key,"+")) zoom(NIL,1);
+    else if (!strcmp(key,"-")) zoom(NIL,-1);
+    else if (!strcmp(key,"b")) mark_page(NIL,0);
+    else if (!strcmp(key,"B")) marks(NIL,0);
+    else if (!strcmp(key,"t")) toc(NIL,0);
+    else if (!strcmp(key,"/")) find(NIL,0);
 }
-static void touch(Js event, int action)
+static bool touch(int type,const EmscriptenTouchEvent *event,void *unused)
 {
-    Js touches = get(event, action == 2 ? "changedTouches" : "touches");
-    int n = number(get(touches,"length"));
-    if (!n) return;
-    Js a = get(touches,"0");
-    double x = number(get(a,"clientX")), y = number(get(a,"clientY"));
-    if (n == 2 && action != 2) {
-        Js b = get(touches,"1");
-        double d = hypot(number(get(b,"clientX"))-x, number(get(b,"clientY"))-y);
-        if (!action) { pinch = d; start_zoom = book()->zoom; }
-        else if (pinch > 0) book()->zoom = fmin(4, fmax(.25, start_zoom*d/pinch));
-    } else if (!action) { swipe_x=x; swipe_y=y; pinch=0; }
-    else if (action == 2) {
-        if (pinch) { render(book()->page); return; }
-        if (fabs(x-swipe_x) > 60 && fabs(y-swipe_y) < 45 && book()->zoom <= 1)
-            step(0, x < swipe_x ? 1 : -1);
+    (void)unused;
+    if (mode!=READING || !event->numTouches) return false;
+    const EmscriptenTouchPoint *a=event->touches;
+    double x=a[0].clientX,y=a[0].clientY;
+    if (event->numTouches==2 && type!=EMSCRIPTEN_EVENT_TOUCHEND) {
+        double d=hypot(a[1].clientX-x,a[1].clientY-y);
+        if (type==EMSCRIPTEN_EVENT_TOUCHSTART) { pinch=d; start_zoom=book()->zoom; }
+        else if (pinch>0) book()->zoom=fmin(4,fmax(.25,start_zoom*d/pinch));
+    } else if (type==EMSCRIPTEN_EVENT_TOUCHSTART) { swipe_x=x; swipe_y=y; pinch=0; }
+    else if (type==EMSCRIPTEN_EVENT_TOUCHEND) {
+        size_t mark=scope();
+        if (pinch) render(book()->page);
+        else if (fabs(x-swipe_x)>60 && fabs(y-swipe_y)<45 && book()->zoom<=1)
+            step(NIL,x<swipe_x ? 1:-1);
+        unwind(mark);
     }
+    return false;
+}
+void reader_touch_init(void)
+{
+    emscripten_set_touchstart_callback("#explorer",NULL,false,touch);
+    emscripten_set_touchmove_callback("#explorer",NULL,false,touch);
+    emscripten_set_touchend_callback("#explorer",NULL,false,touch);
 }
 void read_item(size_t index, Js buffer, bool transient)
 {
-    size_t length = number(get(buffer, "byteLength"));
+    size_t length = byte_length(buffer);
     unsigned char *bytes = malloc(length);
     if (!bytes || !length) { free(bytes); message("文件为空或内存不足"); return; }
-    call(module("HEAPU8"), "set", create("Uint8Array", buffer), num((uintptr_t)bytes));
+    copy_bytes(bytes,buffer);
     current = index;
     preview=transient;
     if (preview) temporary=*item_at(index);
-    double width = number(get(main_area, "clientWidth"));
+    double width = client_width(main_area);
     int rc = reader_open(&reader, book()->row.path, bytes, length, fmin(width, 780), 860, 18);
     free(bytes);
     if (rc) { message(reader.error); return; }
@@ -316,18 +329,16 @@ void read_item(size_t index, Js buffer, bool transient)
     Js tools = bar(main_area);
     button(tools, preview ? "退出预览":"返回", back, 0);
     button(tools, "上一页", step, -1);
-    page_label = keep(element(tools, "span", NULL));
+    retain(PAGE_LABEL,element(tools, "span", NULL));
     button(tools, "下一页", step, 1);
     button(tools, "−", zoom, -1); button(tools, "+", zoom, 1);
     button(tools, "目录", toc, 0); button(tools, "搜索", find, 0);
-    if (!preview) bookmark_button = keep(button(tools, "☆ 书签", mark_page, 0));
+    if (!preview) retain(BOOKMARK_BUTTON,button(tools, "☆ 书签", mark_page, 0));
     button(tools, "书签列表", marks, 0);
-    panel = keep(bar(main_area));
-    style(panel, "maxHeight", "28vh"); style(panel, "overflow", "auto");
-    sheet = keep(element(main_area, "div", NULL));
-    style(sheet, "overflow", "auto"); style(sheet, "maxHeight", "72vh");
-    style(sheet, "touchAction", "pan-y");
-    listen(sheet, "touchstart", touch, 0); listen(sheet, "touchmove", touch, 1);
-    listen(sheet, "touchend", touch, 2);
+    retain(PANEL,bar(main_area));
+    style(resource(PANEL), "maxHeight", "28vh"); style(resource(PANEL), "overflow", "auto");
+    retain(SHEET,element(main_area, "div", NULL));
+    style(resource(SHEET), "overflow", "auto"); style(resource(SHEET), "maxHeight", "72vh");
+    style(resource(SHEET), "touchAction", "pan-y");
     render(book()->page < reader.pages ? book()->page : reader.pages-1);
 }

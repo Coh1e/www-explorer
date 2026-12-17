@@ -3,6 +3,7 @@
 #include "app.h"
 #include "vault.h"
 
+bool can_write(Js handle);
 bool vault_path(const char *path);
 void unlock_screen(size_t index, Js buffer, Js root);
 bool vault_resume(size_t index);
