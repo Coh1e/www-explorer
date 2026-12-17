@@ -22,6 +22,15 @@ static int check(const char *path)
     for (int i = 0; i < r.pages; ++i) {
         if (reader_render(&r, i, 1) || !r.pixels || !r.text ||
             r.pixels->w < 1 || r.pixels->h < 1 || r.pixels->n != 4) goto done;
+        if (r.pixels->stride != 4 * r.pixels->w) goto done;
+        if (strstr(path, "search-demo.pdf") || strstr(path, "vector.svg")) {
+            // Both fixtures have unpainted corners. The canvas needs opaque white.
+            const unsigned char *p = r.pixels->samples;
+            if (memcmp(p, "\xff\xff\xff\xff", 4)) goto done;
+            for (int y = 0; y < r.pixels->h; ++y)
+                for (int x = 0; x < r.pixels->w; ++x)
+                    if (p[y * r.pixels->stride + 4*x + 3] != 255) goto done;
+        }
         int count = reader_search(&r, i, "Explorer", hits, 8);
         if (count < 0 || (strstr(path, "search-") && !count)) goto done;
     }

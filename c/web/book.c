@@ -11,9 +11,9 @@ static Reader reader;
 static size_t current;
 EM_JS(Js,canvas_context,(Js canvas),{return canvas.getContext("2d");})
 EM_JS(void,draw_pixels,(Js ctx,const unsigned char *pixels,int w,int h),{
-    const image=ctx.createImageData(w,h);
-    image.data.set(HEAPU8.subarray(pixels,pixels+w*h*4));
-    ctx.putImageData(image,0,0);
+    // Borrow only during this synchronous call. WASM growth can detach the buffer.
+    const rgba=new Uint8ClampedArray(HEAPU8.buffer,pixels,w*h*4);
+    ctx.putImageData(new ImageData(rgba,w,h),0,0);
 })
 EM_JS(void,canvas_font,(Js ctx,const char *font),{ctx.font=UTF8ToString(font);})
 EM_JS(double,text_width,(Js ctx,const char *text),{return ctx.measureText(UTF8ToString(text)).width;})
@@ -150,14 +150,6 @@ static void render(int index)
     emscripten_set_canvas_element_size("#page-canvas",pix->w,pix->h);
     style(canvas, "display", "block"); style(canvas, "background", "white");
     Js ctx=canvas_context(canvas);
-    // MuPDF stores premultiplied alpha. Composite against paper before copying.
-    for (int y = 0; y < pix->h; ++y) {
-        unsigned char *sample = pix->samples + y*pix->stride;
-        for (int x = 0; x < pix->w; ++x, sample += 4) {
-            unsigned white = 255-sample[3];
-            sample[0] += white; sample[1] += white; sample[2] += white; sample[3] = 255;
-        }
-    }
     draw_pixels(ctx,pix->samples,pix->w,pix->h);
     Js overlay = element(layer, "div", NULL);
     style(overlay, "position", "absolute"); style(overlay, "inset", "0");

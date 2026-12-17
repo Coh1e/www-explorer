@@ -84,6 +84,8 @@ int reader_render(Reader *r, int index, float scale)
     fz_context *ctx = r->ctx;
     fz_page *page = NULL;
     fz_pixmap *pix = NULL;
+    fz_device *dev = NULL;
+    fz_var(dev);
     fz_var(page);
     fz_var(pix);
     fz_try(ctx) {
@@ -92,7 +94,16 @@ int reader_render(Reader *r, int index, float scale)
         double w = (box.x1 - box.x0) * scale, h = (box.y1 - box.y0) * scale;
         if (!(w > 0 && h > 0 && w <= 16384 && h <= 16384 && w*h <= 32000000))
             fz_throw(ctx, FZ_ERROR_LIMIT, "Invalid or oversized page");
-        pix = fz_new_pixmap_from_page(ctx, page, fz_scale(scale, scale), fz_device_rgb(ctx), 1);
+        // Render onto opaque paper while keeping packed RGBA for ImageData.
+        fz_matrix transform = fz_scale(scale, scale);
+        fz_irect bounds = fz_round_rect(fz_transform_rect(box, transform));
+        pix = fz_new_pixmap_with_bbox(ctx, fz_device_rgb(ctx), bounds, NULL, 1);
+        if (pix->n != 4 || pix->stride != pix->w * 4)
+            fz_throw(ctx, FZ_ERROR_FORMAT, "Expected packed RGBA pixels");
+        fz_clear_pixmap_with_value(ctx, pix, 255);
+        dev = fz_new_draw_device(ctx, transform, pix);
+        fz_run_page(ctx, page, dev, fz_identity, NULL);
+        fz_close_device(ctx, dev);
         fz_stext_page *text = fz_new_stext_page_from_page(ctx, page, NULL);
         fz_drop_stext_page(ctx, r->text);
         fz_drop_pixmap(ctx, r->pixels);
@@ -101,6 +112,7 @@ int reader_render(Reader *r, int index, float scale)
         pix = NULL;
     }
     fz_always(ctx) {
+        fz_drop_device(ctx, dev);
         fz_drop_pixmap(ctx, pix);
         fz_drop_page(ctx, page);
     }
