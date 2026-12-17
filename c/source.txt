@@ -48,6 +48,7 @@ c/vault/test.c
 c/vault/tree.h
 c/vault/vault.h
 c/vault/xml.c
+c/web/analytics.ps1
 c/web/app.c
 c/web/app.h
 c/web/book.c

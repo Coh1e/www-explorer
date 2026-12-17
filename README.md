@@ -10,6 +10,8 @@ www-explorer 是一个离线优先的本地文件浏览器，用 C17 和 WebAsse
 
 选择一个文件夹作为根目录。文件浏览、索引、阅读和解密都在本机完成，文件不上传。
 
+官网和联网的 PWA 使用 Cloudflare Web Analytics 统计页面访问、来源和加载性能。应用不向统计服务发送文件名、搜索词、密码库内容或本地操作事件。统计脚本与应用在同一页面运行。如需避免加载第三方统计脚本，可使用 Windows 便携版或自托管包。
+
 ```text
 Index of /Library/
 
@@ -67,13 +69,22 @@ python3 -m http.server 8787 --bind 127.0.0.1 --directory target/c-site
 
 推送源码和提交 PR 会运行[持续集成](.github/workflows/release.yml)。推送版本标签（如 `v0.1.0`）后，GitHub Actions 测试并发布三个文件到 GitHub Releases，再把版本号和网站 ZIP 的 SHA-256 写入独立的 `pages` 分支。
 
-Cloudflare Pages 通过 GitHub 集成只部署 `pages`，关闭预览部署，输出目录为 `dist`。构建命令下载对应版本并校验 ZIP。仓库无需保存 Cloudflare 令牌。
+Cloudflare Pages 通过 GitHub 集成只部署 `pages`，关闭预览部署，输出目录为 `dist`。仓库无需保存 Cloudflare 令牌。以下是官网专用的构建命令。校验 ZIP 后，仅在部署副本中放行 Cloudflare 自动注入的统计脚本，并同步 Workbox 的首页缓存版本。MD5 只用作 Workbox 缓存标识，下载包完整性由 SHA-256 验证。
 
 ```sh
 read -r tag hash < release.txt &&
   curl -fsSL --retry 4 --retry-all-errors "https://github.com/Coh1e/www-explorer/releases/download/$tag/www-explorer-web.zip" -o site.zip &&
   echo "$hash  site.zip" | sha256sum --check --strict &&
-  unzip -qo site.zip -d dist
+  unzip -qo site.zip -d dist &&
+  cd dist &&
+  old=$(md5sum index.html | cut -d ' ' -f 1) &&
+  grep -Fq "worker-src 'self'" index.html &&
+  sed -i "s|; worker-src |; script-src-elem 'self' https://static.cloudflareinsights.com/beacon.min.js https://static.cloudflareinsights.com/beacon.min.js/; worker-src |" index.html &&
+  new=$(md5sum index.html | cut -d ' ' -f 1) &&
+  test "$new" != "$old" &&
+  grep -Fq "$old" sw.js &&
+  sed -i "s/$old/$new/g" sw.js &&
+  grep -Fq "$new" sw.js
 ```
 
 ## 验证
@@ -98,6 +109,8 @@ ctest --test-dir target/native --output-on-failure
 ./c/web/smoke.ps1 -Site target/c-site -Offline
 ./c/web/smoke.ps1 -Site target/c-smoke -Large
 ```
+
+官网部署后可单独运行 [`./c/web/analytics.ps1`](c/web/analytics.ps1)。它会用独立浏览器环境实际访问官网一次，验证应用、统计脚本和同源 `/cdn-cgi/rum` 上报。此检查需要联网且会计入访问统计。浏览器拦截器或地区设置可能阻止脚本加载。
 
 ## 项目文档
 
